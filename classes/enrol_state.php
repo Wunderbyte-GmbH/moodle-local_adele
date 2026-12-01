@@ -207,6 +207,114 @@ class enrol_state {
     }
 
     /**
+     * The host embeddings of several learning paths at once.
+     *
+     * @param int[] $learningpathids Learning path ids.
+     * @return array learning path id => rows as {@see get_host_embeddings()}; paths without an
+     *     embedding are left out.
+     */
+    public static function get_host_embeddings_for_paths(array $learningpathids): array {
+        if (!self::host_policy_available() || !method_exists(\mod_adele\local\host_policy::class, 'get_embeddings_for_paths')) {
+            return [];
+        }
+        $result = [];
+        foreach (\mod_adele\local\host_policy::get_embeddings_for_paths($learningpathids) as $lpid => $embeddings) {
+            foreach ($embeddings as $embedding) {
+                $result[(int) $lpid][] = [
+                    'courseid' => (int) $embedding['courseid'],
+                    'option1' => (bool) $embedding['option1'],
+                    'option2' => (bool) $embedding['option2'],
+                    'option3' => (bool) $embedding['option3'],
+                    'mode' => (string) $embedding['mode'],
+                ];
+            }
+        }
+        return $result;
+    }
+
+    /**
+     * The learning paths in which a course is a node course - in any node, whether or not anybody
+     * is subscribed (local_adele #20, the inverse of a path's node list).
+     *
+     * The node list lives in the path's JSON; a LIKE on the course id narrows the paths that are
+     * parsed at all, the parse decides. Stable read contract for other plugins (tool_adeleautogroup).
+     *
+     * @param int $courseid The course id.
+     * @return int[] Learning path ids, ascending, distinct.
+     */
+    public static function get_learningpaths_with_node_course(int $courseid): array {
+        global $DB;
+        if ($courseid <= 0) {
+            return [];
+        }
+        $select = $DB->sql_like('json', ':nodes') . ' AND ' . $DB->sql_like('json', ':courseid');
+        $params = ['nodes' => '%course_node_id%', 'courseid' => '%' . $courseid . '%'];
+        $result = [];
+        $rs = $DB->get_recordset_select('local_adele_learning_paths', $select, $params, 'id', 'id, json');
+        foreach ($rs as $lp) {
+            if (in_array($courseid, self::get_node_courseids_of_path((string) $lp->json), true)) {
+                $result[] = (int) $lp->id;
+            }
+        }
+        $rs->close();
+        return $result;
+    }
+
+    /**
+     * The node courses of a learning path: every course of every node.
+     *
+     * @param int $learningpathid The learning path id.
+     * @return int[] Course ids, distinct; none for an unknown path.
+     */
+    public static function get_node_courseids_of_learningpath(int $learningpathid): array {
+        global $DB;
+        $json = $DB->get_field('local_adele_learning_paths', 'json', ['id' => $learningpathid]);
+        return $json === false ? [] : self::get_node_courseids_of_path((string) $json);
+    }
+
+    /**
+     * The node courses of a learning path, from its JSON: every course of every node.
+     *
+     * @param string $json The path's JSON.
+     * @return int[] Course ids, distinct.
+     */
+    public static function get_node_courseids_of_path(string $json): array {
+        $data = json_decode($json, true);
+        $courseids = [];
+        foreach (($data['tree']['nodes'] ?? []) as $node) {
+            $ids = $node['data']['course_node_id'] ?? [];
+            if (is_array($ids)) {
+                foreach ($ids as $id) {
+                    $courseids[(int) $id] = (int) $id;
+                }
+            } else if (is_numeric($ids)) {
+                $courseids[(int) $ids] = (int) $ids;
+            }
+        }
+        return array_values($courseids);
+    }
+
+    /**
+     * Names of learning paths.
+     *
+     * @param int[] $learningpathids Learning path ids.
+     * @return string[] id => name; unknown ids are left out.
+     */
+    public static function get_learningpath_names(array $learningpathids): array {
+        global $DB;
+        $learningpathids = array_values(array_unique(array_filter(array_map('intval', $learningpathids))));
+        $result = [];
+        foreach (array_chunk($learningpathids, 1000) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'lp');
+            $names = $DB->get_records_select_menu('local_adele_learning_paths', "id {$insql}", $params, 'id', 'id, name');
+            foreach ($names as $id => $name) {
+                $result[(int) $id] = (string) $name;
+            }
+        }
+        return $result;
+    }
+
+    /**
      * Which learning paths have a host-course embedding in the given course.
      *
      * @param int $courseid The host course id.
