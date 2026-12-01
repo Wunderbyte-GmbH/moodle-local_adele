@@ -236,27 +236,47 @@ class enrol_state {
      * The learning paths in which a course is a node course - in any node, whether or not anybody
      * is subscribed (local_adele #20, the inverse of a path's node list).
      *
-     * The node list lives in the path's JSON; a LIKE on the course id narrows the paths that are
-     * parsed at all, the parse decides. Stable read contract for other plugins (tool_adeleautogroup).
+     * Read through the inverse node index (local_adele_lp_nodes, node_index): the work grows with
+     * the paths that name the course, not with all paths. Each hit is checked against the path's
+     * JSON. Stable read contract for other plugins (tool_adeleautogroup):
+     * - unknown or deleted course, id <= 0: [];
+     * - deleted path: never listed (the join drops it, the index row goes with the path);
+     * - a path changed past local_adele: corrected on the next hit or by the daily task
+     *   rebuild_node_index; until then it may be missing, never wrongly present.
      *
      * @param int $courseid The course id.
      * @return int[] Learning path ids, ascending, distinct.
      */
     public static function get_learningpaths_with_node_course(int $courseid): array {
         global $DB;
-        if ($courseid <= 0) {
+        // Contract: an unknown or deleted course is a node course of no path (a path's JSON may
+        // still name it; such a node leads nowhere).
+        if ($courseid <= 0 || !$DB->record_exists('course', ['id' => $courseid])) {
             return [];
         }
-        $select = $DB->sql_like('json', ':nodes') . ' AND ' . $DB->sql_like('json', ':courseid');
-        $params = ['nodes' => '%course_node_id%', 'courseid' => '%' . $courseid . '%'];
+        // The index (#20) bounds the work by the paths that name the course; each hit is checked
+        // against the path's JSON, so a stale row is corrected instead of answered.
+        $rs = $DB->get_recordset_sql(
+            'SELECT n.learningpathid, p.json
+               FROM {local_adele_lp_nodes} n
+               JOIN {local_adele_learning_paths} p ON p.id = n.learningpathid
+              WHERE n.courseid = :courseid
+           ORDER BY n.learningpathid',
+            ['courseid' => $courseid]
+        );
         $result = [];
-        $rs = $DB->get_recordset_select('local_adele_learning_paths', $select, $params, 'id', 'id, json');
-        foreach ($rs as $lp) {
-            if (in_array($courseid, self::get_node_courseids_of_path((string) $lp->json), true)) {
-                $result[] = (int) $lp->id;
+        $stale = [];
+        foreach ($rs as $row) {
+            if (in_array($courseid, self::get_node_courseids_of_path((string) $row->json), true)) {
+                $result[] = (int) $row->learningpathid;
+            } else {
+                $stale[] = (int) $row->learningpathid;
             }
         }
         $rs->close();
+        foreach ($stale as $lpid) {
+            node_index::refresh($lpid);
+        }
         return $result;
     }
 

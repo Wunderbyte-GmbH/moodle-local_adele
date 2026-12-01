@@ -595,6 +595,7 @@ $string['tagsinclude_desc'] = 'Define which courses should be filtered based on 
 $string['task_check_lp_ownership'] = 'Reassign orphaned learning-path owners';
 $string['task_check_timed_restrictions'] = 'Re-evaluate timed learning-path restrictions';
 $string['task_purge_live_activity'] = 'Remove old live activity';
+$string['task_rebuild_node_index'] = 'Repair the index of node courses';
 $string['task_reconcile_user_paths'] = 'Reconcile active learning paths (recompute node completion)';
 $string['teacher_course_enrol_editingteacher'] = 'Enrol with editing rights';
 $string['teacher_course_enrol_label'] = '{$a->action}: course {$a->shortname} – {$a->fullname}';

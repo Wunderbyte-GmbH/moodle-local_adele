@@ -578,5 +578,23 @@ function xmldb_local_adele_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026111900, 'local', 'adele');
     }
 
+    // The inverse node index (#20): "in which paths is course X a node?" from an index instead
+    // of reading every path's JSON. Filled once from the stored paths.
+    if ($oldversion < 2026120101) {
+        $table = new xmldb_table('local_adele_lp_nodes');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('learningpathid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('courseid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('timemodified', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_key('learningpathid', XMLDB_KEY_FOREIGN, ['learningpathid'], 'local_adele_learning_paths', ['id']);
+        $table->add_index('courseidlearningpathid', XMLDB_INDEX_UNIQUE, ['courseid', 'learningpathid']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+        \local_adele\node_index::rebuild();
+        upgrade_plugin_savepoint(true, 2026120101, 'local', 'adele');
+    }
+
     return true;
 }

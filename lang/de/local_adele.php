@@ -595,6 +595,7 @@ $string['tagsinclude_desc'] = 'Definieren Sie, welche Kurse basierend auf ihren 
 $string['task_check_lp_ownership'] = 'Verwaiste Lernpfad-Owner neu zuweisen';
 $string['task_check_timed_restrictions'] = 'Zeitgesteuerte Lernpfad-Voraussetzungen neu auswerten';
 $string['task_purge_live_activity'] = 'Alte Live-Aktivität entfernen';
+$string['task_rebuild_node_index'] = 'Index der Knotenkurse reparieren';
 $string['task_reconcile_user_paths'] = 'Aktive Lernpfade abgleichen (Node-Abschluss neu berechnen)';
 $string['teacher_course_enrol_editingteacher'] = 'Mit Bearbeitungsrechten einschreiben';
 $string['teacher_course_enrol_label'] = '{$a->action}: Kurs {$a->shortname} – {$a->fullname}';

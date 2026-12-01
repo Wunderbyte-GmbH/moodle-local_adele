@@ -79,6 +79,7 @@ class learning_paths {
             $data->timecreated = \core\di::get(\core\clock::class)->time();
             $data->createdby = $params['userid'] ?? 0;
             $id = $DB->insert_record('local_adele_learning_paths', (object)$data);
+            node_index::refresh((int) $id, (string) $data->json);
             // Trigger catscale created event.
             $event = learnpath_created::create([
                 'objectid' => $id,
@@ -93,6 +94,7 @@ class learning_paths {
             $id = $params['learningpathid'];
             $data->id = $id;
             $DB->update_record('local_adele_learning_paths', $data);
+            node_index::refresh((int) $id, (string) $data->json);
             // Trigger catscale created event.
             $event = learnpath_updated::create([
                 'objectid' => $data->id,
@@ -202,7 +204,9 @@ class learning_paths {
         [$data->json] = path_edges::normalize_json($params['json']);
         $data->createdby = '100';
         $data->timemodified = \core\di::get(\core\clock::class)->time();
-        return $DB->update_record('local_adele_learning_paths', $data);
+        $result = $DB->update_record('local_adele_learning_paths', $data);
+        node_index::refresh((int) $data->id, (string) $data->json);
+        return $result;
     }
 
     /**
@@ -392,6 +396,7 @@ class learning_paths {
             $learningpath->timecreated = \core\di::get(\core\clock::class)->time();
             $learningpath->timemodified = \core\di::get(\core\clock::class)->time();
             $id = $DB->insert_record('local_adele_learning_paths', $learningpath);
+            node_index::refresh((int) $id, (string) $learningpath->json);
             // Trigger catscale created event.
             $event = learnpath_created::create([
                 'objectid' => $id,
@@ -426,6 +431,7 @@ class learning_paths {
 
         $result = $DB->delete_records('local_adele_learning_paths', ['id' => $params['learningpathid']]);
         if ($result) {
+            node_index::remove((int) $params['learningpathid']);
             // Clean up editor membership for the deleted path (the per-user path_user
             // snapshots are deliberately kept - see #446 - so students still get the
             // "not found" notice instead of silently losing progress). They are

@@ -30,6 +30,7 @@ use advanced_testcase;
  * @covers     \local_adele\enrol_state::get_node_courseids_of_path
  * @covers     \local_adele\enrol_state::get_host_embeddings_for_paths
  * @covers     \local_adele\enrol_state::get_learningpath_names
+ * @covers     \local_adele\node_index
  */
 final class issue20_inverse_node_course_api_test extends advanced_testcase {
     /**
@@ -47,10 +48,112 @@ final class issue20_inverse_node_course_api_test extends advanced_testcase {
                 'parentCourse' => $i === 0 ? ['starting_node'] : ['dndnode_' . $i],
                 'data' => ['course_node_id' => array_map('intval', $courseids)]];
         }
-        return (int) $DB->insert_record('local_adele_learning_paths', (object) [
+        $id = (int) $DB->insert_record('local_adele_learning_paths', (object) [
             'name' => $name, 'description' => '', 'timecreated' => time(), 'timemodified' => time(),
             'createdby' => get_admin()->id, 'json' => json_encode(['tree' => ['nodes' => $tree, 'edges' => []]]),
         ]);
+        // Written past local_adele's API: the index is refreshed by hand, as the contract says.
+        node_index::refresh($id);
+        return $id;
+    }
+
+    /**
+     * The JSON of a path with the given node courses.
+     *
+     * @param array $nodes Per node: course ids.
+     * @return string
+     */
+    private function json(array $nodes): string {
+        $tree = [];
+        foreach (array_values($nodes) as $i => $courseids) {
+            $tree[] = ['id' => 'dndnode_' . ($i + 1), 'type' => 'custom',
+                'parentCourse' => $i === 0 ? ['starting_node'] : ['dndnode_' . $i],
+                'data' => ['course_node_id' => array_map('intval', $courseids), 'course_node_name' => ['x']]];
+        }
+        return json_encode(['tree' => ['nodes' => $tree, 'edges' => []]]);
+    }
+
+    /**
+     * Saved, changed, duplicated and deleted through local_adele's own API: the index follows.
+     *
+     * @return void
+     */
+    public function test_index_follows_the_api(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $gen = $this->getDataGenerator();
+        $z = (int) $gen->create_course()->id;
+        $y = (int) $gen->create_course()->id;
+        $saved = learning_paths::save_learning_path(['learningpathid' => 0, 'name' => 'Gespeichert',
+            'description' => '', 'image' => '', 'json' => $this->json([[$z]]), 'userid' => get_admin()->id]);
+        $lpid = (int) $saved->id;
+        $this->assertSame([$lpid], enrol_state::get_learningpaths_with_node_course($z));
+
+        learning_paths::save_learning_path(['learningpathid' => $lpid, 'name' => 'Gespeichert', 'description' => '',
+            'image' => '', 'json' => $this->json([[$y]])]);
+        $this->assertSame([], enrol_state::get_learningpaths_with_node_course($z));
+        $this->assertSame([$lpid], enrol_state::get_learningpaths_with_node_course($y));
+
+        learning_paths::update_learning_path(['id' => $lpid, 'json' => $this->json([[$z], [$y]])]);
+        $this->assertSame([$lpid], enrol_state::get_learningpaths_with_node_course($z));
+
+        learning_paths::delete_learning_path(['learningpathid' => $lpid, 'name' => 'Gespeichert']);
+        $this->assertSame([], enrol_state::get_learningpaths_with_node_course($z));
+        $this->assertSame(0, $DB->count_records(node_index::TABLE, ['learningpathid' => $lpid]));
+    }
+
+    /**
+     * Written past the API: a stale row is never answered (checked against the JSON and corrected
+     * on the spot); a missing row is missing until the next refresh or the daily rebuild.
+     * Unknown and deleted courses are the node course of no path.
+     *
+     * @return void
+     */
+    public function test_drift_deleted_course_and_rebuild(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $gen = $this->getDataGenerator();
+        $z = (int) $gen->create_course()->id;
+        $y = (int) $gen->create_course()->id;
+        $a = $this->path([[$z]], 'A');
+
+        // Stale: the JSON no longer names Z.
+        $DB->set_field('local_adele_learning_paths', 'json', $this->json([[$y]]), ['id' => $a]);
+        $this->assertSame([], enrol_state::get_learningpaths_with_node_course($z));
+        $this->assertFalse(
+            $DB->record_exists(node_index::TABLE, ['learningpathid' => $a, 'courseid' => $z]),
+            'The stale row is corrected on the hit.'
+        );
+        $this->assertSame(
+            [$a],
+            enrol_state::get_learningpaths_with_node_course($y),
+            'The correction refreshed the whole path.'
+        );
+        // Missing: a course added past the API to a path that no query touches.
+        $x = (int) $gen->create_course()->id;
+        $DB->set_field('local_adele_learning_paths', 'json', $this->json([[$y], [$x]]), ['id' => $a]);
+        $this->assertSame([], enrol_state::get_learningpaths_with_node_course($x));
+        $this->assertSame(1, node_index::rebuild());
+        $this->assertSame([$a], enrol_state::get_learningpaths_with_node_course($x));
+        $this->assertSame(0, node_index::rebuild(), 'A second rebuild finds nothing.');
+
+        // A path deleted past the API: its rows go with the rebuild, and it is never answered.
+        $b = $this->path([[$y]], 'B');
+        $DB->delete_records('local_adele_learning_paths', ['id' => $b]);
+        $this->assertSame([$a], enrol_state::get_learningpaths_with_node_course($y));
+        node_index::rebuild();
+        $this->assertSame(0, $DB->count_records(node_index::TABLE, ['learningpathid' => $b]));
+
+        // Unknown and deleted course.
+        $this->assertSame([], enrol_state::get_learningpaths_with_node_course(987654321));
+        delete_course($y, false);
+        $this->assertSame([], enrol_state::get_learningpaths_with_node_course($y));
+        $this->assertSame(
+            [$y, $x],
+            enrol_state::get_node_courseids_of_learningpath($a),
+            'The path still names the deleted course; the inverse question has no answer for it.'
+        );
     }
 
     /**

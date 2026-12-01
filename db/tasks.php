@@ -47,4 +47,14 @@ $tasks = [
         'month' => '*',
         'dayofweek' => '*',
     ],
+    [
+        // Inverse node index (#20): repair drift once a day.
+        'classname' => 'local_adele\task\rebuild_node_index',
+        'blocking' => 0,
+        'minute' => '55',
+        'hour' => '3',
+        'day' => '*',
+        'month' => '*',
+        'dayofweek' => '*',
+    ],
 ];

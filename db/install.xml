@@ -74,5 +74,20 @@
         <INDEX NAME="timeseen" UNIQUE="false" FIELDS="timeseen"/>
       </INDEXES>
     </TABLE>
+    <TABLE NAME="local_adele_lp_nodes" COMMENT="Inverse node index (#20): which course is a node course of which learning path. Derived from local_adele_learning_paths.json, kept by local_adele\node_index.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="learningpathid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="learningpathid" TYPE="foreign" FIELDS="learningpathid" REFTABLE="local_adele_learning_paths" REFFIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="courseidlearningpathid" UNIQUE="true" FIELDS="courseid, learningpathid"/>
+      </INDEXES>
+    </TABLE>
   </TABLES>
 </XMLDB>

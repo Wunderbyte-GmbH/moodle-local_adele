@@ -173,6 +173,7 @@ class path_edges {
             if (!$dryrun) {
                 $transaction = $DB->start_delegated_transaction();
                 $DB->set_field('local_adele_learning_paths', 'json', $json, ['id' => $path->id]);
+                node_index::refresh((int) $path->id, (string) $json);
                 $transaction->allow_commit();
             }
         }
