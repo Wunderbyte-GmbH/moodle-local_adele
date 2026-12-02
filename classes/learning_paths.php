@@ -78,8 +78,8 @@ class learning_paths {
         if ($params['learningpathid'] == 0) {
             $data->timecreated = \core\di::get(\core\clock::class)->time();
             $data->createdby = $params['userid'] ?? 0;
-            $id = $DB->insert_record('local_adele_learning_paths', (object)$data);
-            node_index::refresh((int) $id, (string) $data->json);
+            // The path and its node index in one transaction (#20, N04).
+            $id = node_index::insert(fn() => $DB->insert_record('local_adele_learning_paths', (object) $data));
             // Trigger catscale created event.
             $event = learnpath_created::create([
                 'objectid' => $id,
@@ -93,8 +93,7 @@ class learning_paths {
         } else {
             $id = $params['learningpathid'];
             $data->id = $id;
-            $DB->update_record('local_adele_learning_paths', $data);
-            node_index::refresh((int) $id, (string) $data->json);
+            node_index::write((int) $id, fn() => $DB->update_record('local_adele_learning_paths', $data));
             // Trigger catscale created event.
             $event = learnpath_updated::create([
                 'objectid' => $data->id,
@@ -204,9 +203,7 @@ class learning_paths {
         [$data->json] = path_edges::normalize_json($params['json']);
         $data->createdby = '100';
         $data->timemodified = \core\di::get(\core\clock::class)->time();
-        $result = $DB->update_record('local_adele_learning_paths', $data);
-        node_index::refresh((int) $data->id, (string) $data->json);
-        return $result;
+        return node_index::write((int) $data->id, fn() => $DB->update_record('local_adele_learning_paths', $data));
     }
 
     /**
@@ -395,8 +392,7 @@ class learning_paths {
             }
             $learningpath->timecreated = \core\di::get(\core\clock::class)->time();
             $learningpath->timemodified = \core\di::get(\core\clock::class)->time();
-            $id = $DB->insert_record('local_adele_learning_paths', $learningpath);
-            node_index::refresh((int) $id, (string) $learningpath->json);
+            $id = node_index::insert(fn() => $DB->insert_record('local_adele_learning_paths', $learningpath));
             // Trigger catscale created event.
             $event = learnpath_created::create([
                 'objectid' => $id,
@@ -429,9 +425,12 @@ class learning_paths {
         // BEFORE the path record disappears (no-op when enrol_adele is absent).
         enrol_state::request_purge((int) $params['learningpathid']);
 
-        $result = $DB->delete_records('local_adele_learning_paths', ['id' => $params['learningpathid']]);
+        // The path and its index rows go together (#20, N04).
+        $result = node_index::write(
+            (int) $params['learningpathid'],
+            fn() => $DB->delete_records('local_adele_learning_paths', ['id' => $params['learningpathid']])
+        );
         if ($result) {
-            node_index::remove((int) $params['learningpathid']);
             // Clean up editor membership for the deleted path (the per-user path_user
             // snapshots are deliberately kept - see #446 - so students still get the
             // "not found" notice instead of silently losing progress). They are

@@ -171,10 +171,10 @@ class path_edges {
             $trace("learning path {$path->id} ({$path->name}): {$report['removed']} copies removed, "
                 . "{$report['renamed']} ids changed");
             if (!$dryrun) {
-                $transaction = $DB->start_delegated_transaction();
-                $DB->set_field('local_adele_learning_paths', 'json', $json, ['id' => $path->id]);
-                node_index::refresh((int) $path->id, (string) $json);
-                $transaction->allow_commit();
+                node_index::write(
+                    (int) $path->id,
+                    fn() => $DB->set_field('local_adele_learning_paths', 'json', $json, ['id' => $path->id])
+                );
             }
         }
         $paths->close();

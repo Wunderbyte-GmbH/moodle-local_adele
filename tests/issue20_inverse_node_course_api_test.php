@@ -104,8 +104,8 @@ final class issue20_inverse_node_course_api_test extends advanced_testcase {
     }
 
     /**
-     * Written past the API: a stale row is never answered (checked against the JSON and corrected
-     * on the spot); a missing row is missing until the next refresh or the daily rebuild.
+     * Written past the API: a stale row is never answered and never repaired by the reader (the
+     * API only reads, N04); a missing row is missing until refresh() or the daily rebuild.
      * Unknown and deleted courses are the node course of no path.
      *
      * @return void
@@ -118,31 +118,30 @@ final class issue20_inverse_node_course_api_test extends advanced_testcase {
         $y = (int) $gen->create_course()->id;
         $a = $this->path([[$z]], 'A');
 
-        // Stale: the JSON no longer names Z.
+        // Stale: the JSON no longer names Z. Left out, and left as it is.
         $DB->set_field('local_adele_learning_paths', 'json', $this->json([[$y]]), ['id' => $a]);
         $this->assertSame([], enrol_state::get_learningpaths_with_node_course($z));
-        $this->assertFalse(
+        $this->assertTrue(
             $DB->record_exists(node_index::TABLE, ['learningpathid' => $a, 'courseid' => $z]),
-            'The stale row is corrected on the hit.'
+            'The reader does not write: the stale row is still there.'
         );
-        $this->assertSame(
-            [$a],
-            enrol_state::get_learningpaths_with_node_course($y),
-            'The correction refreshed the whole path.'
-        );
-        // Missing: a course added past the API to a path that no query touches.
+        $this->assertSame([], enrol_state::get_learningpaths_with_node_course($y), 'Missing until refreshed.');
+        $this->assertSame(1, node_index::rebuild());
+        $this->assertFalse($DB->record_exists(node_index::TABLE, ['learningpathid' => $a, 'courseid' => $z]));
+        $this->assertSame([$a], enrol_state::get_learningpaths_with_node_course($y));
+        // Missing: a course added past the API.
         $x = (int) $gen->create_course()->id;
         $DB->set_field('local_adele_learning_paths', 'json', $this->json([[$y], [$x]]), ['id' => $a]);
         $this->assertSame([], enrol_state::get_learningpaths_with_node_course($x));
-        $this->assertSame(1, node_index::rebuild());
+        $this->assertSame([$y, $x], node_index::refresh($a), 'Sorted; Y was created before X.');
         $this->assertSame([$a], enrol_state::get_learningpaths_with_node_course($x));
-        $this->assertSame(0, node_index::rebuild(), 'A second rebuild finds nothing.');
+        $this->assertSame(0, node_index::rebuild(), 'A rebuild finds nothing more.');
 
-        // A path deleted past the API: its rows go with the rebuild, and it is never answered.
+        // A path deleted past the API: never answered; its rows go with the rebuild.
         $b = $this->path([[$y]], 'B');
         $DB->delete_records('local_adele_learning_paths', ['id' => $b]);
         $this->assertSame([$a], enrol_state::get_learningpaths_with_node_course($y));
-        node_index::rebuild();
+        $this->assertSame(1, node_index::rebuild());
         $this->assertSame(0, $DB->count_records(node_index::TABLE, ['learningpathid' => $b]));
 
         // Unknown and deleted course.
@@ -154,6 +153,99 @@ final class issue20_inverse_node_course_api_test extends advanced_testcase {
             enrol_state::get_node_courseids_of_learningpath($a),
             'The path still names the deleted course; the inverse question has no answer for it.'
         );
+    }
+
+    /**
+     * The read API writes nothing (N04): not on a stale row, not on a missing one, not on a deleted
+     * course - the index table and the path table are byte for byte as before.
+     *
+     * @return void
+     */
+    public function test_read_api_never_writes(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $gen = $this->getDataGenerator();
+        $z = (int) $gen->create_course()->id;
+        $y = (int) $gen->create_course()->id;
+        $a = $this->path([[$z]], 'A');
+        $b = $this->path([[$y]], 'B');
+        $DB->set_field('local_adele_learning_paths', 'json', $this->json([[$y]]), ['id' => $a]);
+        $DB->set_field('local_adele_learning_paths', 'json', $this->json([[$y], [$z]]), ['id' => $b]);
+        $fingerprint = fn() => sha1(json_encode([
+            array_values($DB->get_records(node_index::TABLE, null, 'id')),
+            array_values($DB->get_records('local_adele_learning_paths', null, 'id')),
+        ]));
+        $before = $fingerprint();
+        $this->assertSame([], enrol_state::get_learningpaths_with_node_course($z));
+        $this->assertSame([$b], enrol_state::get_learningpaths_with_node_course($y));
+        $this->assertSame([], enrol_state::get_learningpaths_with_node_course(987654321));
+        $this->assertSame($before, $fingerprint());
+    }
+
+    /**
+     * A path and its rows are one write: if the write fails, neither changes (N04); a save through
+     * the API leaves no row missing - not even for a moment after the commit.
+     *
+     * @return void
+     */
+    public function test_write_is_atomic(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $gen = $this->getDataGenerator();
+        $z = (int) $gen->create_course()->id;
+        $y = (int) $gen->create_course()->id;
+        $a = $this->path([[$z]], 'A');
+        $this->preventResetByRollback();
+        try {
+            node_index::write($a, function () use ($DB, $a, $y) {
+                $DB->set_field('local_adele_learning_paths', 'json', $this->json([[$y]]), ['id' => $a]);
+                throw new \coding_exception('the write fails');
+            });
+            $this->fail('The failure must reach the caller.');
+        } catch (\coding_exception $e) {
+            $this->assertStringContainsString('the write fails', $e->getMessage());
+        }
+        $this->assertSame([$z], enrol_state::get_node_courseids_of_learningpath($a), 'The JSON is as before.');
+        $this->assertSame([$a], enrol_state::get_learningpaths_with_node_course($z), 'The rows are as before.');
+        // Saved through the API: found at once.
+        $saved = learning_paths::save_learning_path(['learningpathid' => 0, 'name' => 'Neu', 'description' => '',
+            'image' => '', 'json' => $this->json([[$y]]), 'userid' => get_admin()->id]);
+        $this->assertSame([(int) $saved->id], enrol_state::get_learningpaths_with_node_course($y));
+    }
+
+    /**
+     * The rebuild indexes the JSON stored when it reaches a path - not a copy read before (N04):
+     * a save that lands after the rebuild read its list is what the index shows.
+     *
+     * @return void
+     */
+    public function test_rebuild_reads_the_json_stored_now(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $gen = $this->getDataGenerator();
+        $z = (int) $gen->create_course()->id;
+        $y = (int) $gen->create_course()->id;
+        $a = $this->path([[$z]], 'A');
+        node_index::set_test_hook(function (string $point, int $lpid) use ($DB, $a, $y) {
+            if ($point === 'listed') {
+                // Saved after the rebuild read its list, before it reaches the path.
+                $DB->set_field('local_adele_learning_paths', 'json', $this->json([[$y]]), ['id' => $a]);
+            }
+        });
+        try {
+            node_index::rebuild();
+        } finally {
+            node_index::set_test_hook(null);
+        }
+        $this->assertSame([$a], enrol_state::get_learningpaths_with_node_course($y));
+        $this->assertSame([], enrol_state::get_learningpaths_with_node_course($z));
+        $this->assertSame([$y], array_map('intval', $DB->get_fieldset_select(
+            node_index::TABLE,
+            'courseid',
+            'learningpathid = ?',
+            [$a]
+        )));
     }
 
     /**

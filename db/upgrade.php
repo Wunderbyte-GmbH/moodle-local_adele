@@ -596,5 +596,13 @@ function xmldb_local_adele_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026120101, 'local', 'adele');
     }
 
+    // Re-audit 2026120101, N04: the index is now kept under a lock per path, together with the
+    // path. Rebuilt once from the JSON stored now, so rows the previous build may have missed are put
+    // right.
+    if ($oldversion < 2026120200) {
+        \local_adele\node_index::rebuild();
+        upgrade_plugin_savepoint(true, 2026120200, 'local', 'adele');
+    }
+
     return true;
 }

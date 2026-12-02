@@ -241,6 +241,7 @@ $string['enroll_as_assistant'] = 'Automatische Assistentenrolle';
 $string['enroll_as_assistant_desc'] = 'Rolle auswählen, deren Zuweisung Nutzenden automatisch die systemweite Lernpfad-Assistentenrolle (adeleassistant) gewährt. Zum Deaktivieren „Assistentenrolle nicht zuweisen“ wählen. Hinweis: Die Assistentenrolle wird auf Systemebene vergeben und gilt daher site-weit.';
 $string['error_condition_incomplete'] = 'Ein Kriterium der Node „{$a}“ ist unvollständig konfiguriert (keine Auswahl getroffen). Bitte vervollständigen Sie es, bevor Sie speichern.';
 $string['error_learningpath_name_exists'] = 'Ein Lernpfad mit diesem Namen existiert bereits. Bitte wählen Sie einen anderen Namen.';
+$string['error_lpnodes_lock'] = 'Der Lernpfad {$a} wird gerade anderweitig gespeichert. Bitte versuchen Sie es gleich noch einmal.';
 $string['error_save_title'] = 'Lernpfad konnte nicht gespeichert werden';
 $string['estimate_duration'] = 'Voraussichtliche Bearbeitungsdauer ';
 $string['event_attempt_submitted'] = 'Quiz wurde abgeschlossen';

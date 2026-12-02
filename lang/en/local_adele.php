@@ -241,6 +241,7 @@ $string['enroll_as_assistant'] = 'Automatic assistant role';
 $string['enroll_as_assistant_desc'] = 'Select a role whose assignment automatically grants the user the site-wide learning path assistant role (adeleassistant). Choose "Do not assign assistant role" to disable. Note: the assistant role is granted at system level and therefore applies site-wide.';
 $string['error_condition_incomplete'] = 'A criterion on node "{$a}" is incompletely configured (nothing selected). Please complete it before saving.';
 $string['error_learningpath_name_exists'] = 'A learning path with this name already exists. Please choose another name.';
+$string['error_lpnodes_lock'] = 'The learning path {$a} is being saved by someone else. Please try again in a moment.';
 $string['error_save_title'] = 'The learning path could not be saved';
 $string['estimate_duration'] = 'Estimated duration ';
 $string['event_attempt_submitted'] = 'Quiz was completed';
