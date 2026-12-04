@@ -774,6 +774,9 @@ class learning_paths {
                 (int) ($record->timecreated ?? 0)
             );
             $record->json = self::addnodemanualcondition($record->json, $record->user_id);
+            // What the view renders as HTML leaves cleaned: reading a path is not trusting its
+            // authors' markup (local_adele #21).
+            $record->json = output_guard::clean_path_json($record->json);
             return (array)$record;
         }
         return [

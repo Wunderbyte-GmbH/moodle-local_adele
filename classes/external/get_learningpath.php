@@ -33,6 +33,7 @@ use external_function_parameters;
 use external_value;
 use external_single_structure;
 use local_adele\learning_paths;
+use local_adele\output_guard;
 use required_capability_exception;
 
 defined('MOODLE_INTERNAL') || die();
@@ -115,6 +116,11 @@ class get_learningpath extends external_api {
             throw new required_capability_exception($context, 'local/adele:canmanage', 'nopermissions', 'error');
         }
         $learningpath = learning_paths::get_learning_path($params);
+        // Who does not edit this path reads it: its HTML fields leave cleaned (local_adele #21).
+        // The path's editors get what they wrote, to go on editing it.
+        if (!isset($learningpaths[$params['learningpathid']]) && isset($learningpath['json'])) {
+            $learningpath['json'] = output_guard::clean_path_json($learningpath['json']);
+        }
         if (isset($learningpath[0]) && $learningpath[0] == false) {
             return [
                 'id' => $learningpathid,

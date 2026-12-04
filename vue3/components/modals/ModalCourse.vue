@@ -111,6 +111,7 @@
 import { useStore } from 'vuex'
 import { computed, ref, watch, onBeforeUnmount } from 'vue';
 import { DIALOGS, dialogInstanceId } from '../../composables/domIds';
+import { htmlToText } from '../../composables/htmlText';
 
 // define constants
 const store = useStore();
@@ -167,10 +168,9 @@ watch(() => store.state.nodecourse, (newValue) => {
   }
 });
 
+// The summary as text, parsed outside the page (local_adele #21).
 function stripHtmlTags(html) {
-  const div = document.createElement('div');
-  div.innerHTML = html;
-  return div.textContent || div.innerText || '';
+  return htmlToText(html);
 }
 
 function findCourseByNodeId(nodeId) {
