@@ -49,7 +49,7 @@
           class="card p-4"
         >
           <div class="card-body">
-            <div v-if="store.state.learningpath">
+            <div v-if="pathLoaded && store.state.learningpath">
               <h2>
                 {{store.state.learningpath.name}}
               </h2>
@@ -92,14 +92,13 @@
         >
           {{ store.state.strings.flowchart_cancel_confirmation }}
           <button
-            id="cancel-learning-path"
             class="btn btn-primary m-2"
             @click="goBack"
           >
             {{ store.state.strings.flowchart_back_button }}
           </button>
           <button
-            id="confim-cancel-learning-path"
+            data-testid="learningpath-cancel-confirm"
             class="btn btn-warning m-2"
             @click="goBackConfirmation(true)"
           >
@@ -113,7 +112,7 @@
             {{ store.state.strings.learningpath_form_title_edit }}
           </h2>
           <div>
-            <div v-if="store.state.learningpath">
+            <div v-if="pathLoaded && store.state.learningpath">
               <TextInputs
                 :goal="store.state.learningpath"
                 @change-GoalName="changeGoalName"
@@ -155,6 +154,7 @@
 </template>
 
 <script setup>
+import { hasEdge } from '../composables/flowHelper/normalizeEdges';
 // Import needed libraries
 import { ref, onMounted, nextTick } from 'vue'
 import { onBeforeRouteUpdate, useRoute } from 'vue-router';
@@ -181,6 +181,10 @@ const goalname = ref('')
 const goaldescription = ref('')
 const learningpath = ref('')
 const copiedLearningpath = ref({})
+// Whether the path the route asks for has arrived (#585), and the running
+// number of the request that will say so.
+const pathLoaded = ref(false)
+let formRequest = 0
 const showBackConfirmation = ref(false)
 
 
@@ -261,9 +265,19 @@ const showForm = async (learningpathId = null) => {
   if (learningpathId) {
     store.state.learningPathID = learningpathId;
   }
-  learningpath.value = await store.dispatch('fetchLearningpath')
+  // The form is offered only once THIS path has arrived: until then the store
+  // still holds whatever was open before, and input typed into it would be
+  // overwritten by the answer (#585). A newer call supersedes an older one.
+  const request = ++formRequest
+  pathLoaded.value = false
+  const loaded = await store.dispatch('fetchLearningpath')
+  if (request !== formRequest) {
+    return
+  }
+  learningpath.value = loaded
   copiedLearningpath.value = JSON.parse(JSON.stringify(learningpath.value))
   store.state.editingadding = true
+  pathLoaded.value = true
   window.scrollTo(0, 0)
 };
 
@@ -333,8 +347,9 @@ const finishEdit = () => {
   learningpath.value = null
 }
 
+// The path's edges keep one edge per connection (local_adele #603).
 const handleAddEdge = (edge) => {
-  if (edge && learningpath.value.json.tree.edges) {
+  if (edge && learningpath.value.json.tree.edges && !hasEdge(learningpath.value.json.tree.edges, edge)) {
     learningpath.value.json.tree.edges.push(edge)
   }
 }
@@ -409,6 +424,13 @@ const handleMoveNode = (params) => {
 @keyframes fadeIn {
   0% { opacity: 0; }
   100% { opacity: 1; }
+}
+
+/* No fade for people who asked their system for less motion (WCAG 2.3.3). */
+@media (prefers-reduced-motion: reduce) {
+  .fade-in {
+    animation: none;
+  }
 }
 
 .cancelConfi{

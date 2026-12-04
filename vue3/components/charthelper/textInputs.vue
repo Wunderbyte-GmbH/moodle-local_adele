@@ -26,6 +26,7 @@ import { ref, watch, onMounted } from 'vue';
 import absUrl from '../../composables/absUrl';
 import { notify } from "@kyvg/vue3-notification";
 import { useStore } from 'vuex'
+import { appDomId } from '../../composables/domIds';
 import userSearch from './userSearch.vue';
 
 const props = defineProps({
@@ -143,7 +144,10 @@ const editLearningpath = async (singlelearningpathid) => {
   <div>
     <div v-if="store.state.view!='teacher'">
       <div class="col-12">
-        <h4 class="font-weight-bold">
+        <label
+          class="font-weight-bold h4"
+          :for="appDomId(store, 'goalnameplaceholder')"
+        >
           {{ store.state.strings.fromlearningtitel }}
           <span
             class="required-sign"
@@ -152,12 +156,16 @@ const editLearningpath = async (singlelearningpathid) => {
             <i
               v-tooltip="store.state.strings.required"
               class="fas fa-exclamation-circle text-danger ml-2"
+              :aria-label="store.state.strings.required"
+              role="img"
             />
           </span>
-        </h4>
+        </label>
         <div class="mb-2">
           <input
-            id="goalnameplaceholder"
+            :id="appDomId(store, 'goalnameplaceholder')"
+            name="goalnameplaceholder"
+            data-testid="learningpath-title"
             v-model="goalname"
             v-autowidth="{ maxWidth: '960px', minWidth: '20px', comfortZone: 0 }"
             class="form-control fancy-input"
@@ -168,7 +176,10 @@ const editLearningpath = async (singlelearningpathid) => {
         </div>
       </div>
       <div class="col-12">
-        <h4 class="font-weight-bold">
+        <label
+          class="font-weight-bold h4"
+          :for="appDomId(store, 'goalsubjectplaceholder')"
+        >
           {{ store.state.strings.fromlearningdescription }}
           <span
             class="required-sign"
@@ -177,14 +188,17 @@ const editLearningpath = async (singlelearningpathid) => {
             <i
               v-tooltip="store.state.strings.required"
               class="fas fa-exclamation-circle text-danger ml-2"
+              :aria-label="store.state.strings.required"
+              role="img"
             />
           </span>
-        </h4>
+        </label>
         <div class="mb-2">
           <textarea
-            id="goalsubjectplaceholder"
+            :id="appDomId(store, 'goalsubjectplaceholder')"
+            data-testid="learningpath-description"
             v-model="goaldescription"
-            :name="store.state.strings.goalsubjectplaceholder"
+            name="goalsubjectplaceholder"
             v-autowidth="{ maxWidth: '960px', minWidth: '40%', comfortZone: 0 }"
             class="form-control fancy-input"
             :placeholder="store.state.strings.goalsubjectplaceholder"
@@ -244,10 +258,10 @@ const editLearningpath = async (singlelearningpathid) => {
               </div>
             </div>
             <div>
-              <label for="newImage">
+              <label :for="appDomId(store, 'path-default-image')">
                 {{ store.state.strings.uploadowndefaultimage }}
               </label>
-              <input type="file" id="newImage" @change="onFileChange">
+              <input type="file" :id="appDomId(store, 'path-default-image')" @change="onFileChange">
               <div
                 v-if="newImagePreview"
               > 

@@ -28,16 +28,12 @@ declare(strict_types=1);
 namespace local_adele\external;
 
 use context;
-use external_api;
-use external_function_parameters;
-use external_value;
-use external_single_structure;
-use external_multiple_structure;
+use core_external\external_api;
+use core_external\external_function_parameters;
+use core_external\external_value;
+use core_external\external_single_structure;
+use core_external\external_multiple_structure;
 use local_adele\learning_paths;
-
-defined('MOODLE_INTERNAL') || die();
-
-require_once($CFG->libdir . '/externallib.php');
 
 /**
  * External Service for local adele.
@@ -59,6 +55,9 @@ class get_lp_user_path_relations extends external_api {
             'userid'  => new external_value(PARAM_INT, 'userid', VALUE_REQUIRED),
             'learningpathid'  => new external_value(PARAM_INT, 'learningpathid', VALUE_REQUIRED),
             'contextid'  => new external_value(PARAM_INT, 'contextid', VALUE_REQUIRED),
+            // The group a teacher chose in an ADELE activity (#12): -1 the
+            // activity's default, 0 all participants.
+            'groupid'  => new external_value(PARAM_INT, 'groupid', VALUE_DEFAULT, -1),
             ]
         );
     }
@@ -69,13 +68,15 @@ class get_lp_user_path_relations extends external_api {
      * @param int $userid
      * @param int $learningpathid
      * @param int $contextid
+     * @param int $groupid
      * @return array
      */
-    public static function execute($userid, $learningpathid, $contextid): array {
+    public static function execute($userid, $learningpathid, $contextid, $groupid = -1): array {
         $params = self::validate_parameters(self::execute_parameters(), [
             'userid' => $userid,
             'learningpathid' => $learningpathid,
             'contextid' => $contextid,
+            'groupid' => $groupid,
         ]);
         global $USER;
         require_login();
@@ -85,79 +86,135 @@ class get_lp_user_path_relations extends external_api {
         // get_lp_user_path_relation.php (singular) — same reasoning.
         require_capability('local/adele:view', $context);
 
-        if ($context->contextlevel == CONTEXT_COURSE) {
-            $params['courseid'] = $context->instanceid;
-        } else {
-            $coursecontext = $context->get_course_context();
-            $params['courseid'] = $coursecontext->instanceid;
-        }
+        // The context is client input. Its course matters only as far as the
+        // path is embedded there (see below); a context outside any course
+        // (system, user) carries no course rights at all.
+        $coursecontext = $context->get_course_context(false);
+        $params['courseid'] = $coursecontext ? (int) $coursecontext->instanceid : 0;
 
         // Local/adele:view is held by every authenticated user, so it is not a
         // boundary. This leaderboard returns the whole participant roster (names +
-        // progress) for the path/course, so restrict it to course teachers / managers /
-        // path editors, or a user actually enrolled in the course it belongs to. The
-        // leaderboard is shown to participants (StudentView.vue) and teachers
-        // (TeacherView.vue), so enrolled participants must still pass; this only blocks
-        // enumeration of unrelated courses/paths.
-        $coursecontext = \context_course::instance($params['courseid']);
-        $isprivileged = has_capability('local/adele:teacheredit', $coursecontext)
-            || learning_paths::check_access();
-        if (!$isprivileged && !is_enrolled($coursecontext, $USER->id)) {
+        // progress) of the path. Who may read it:
+        // - site administrators (has_learner_data_authority()). NOT the people
+        // who build or manage paths - ADELE managers, the owner and the
+        // editors of this path, assistants: building a path gives no view of
+        // the learners (#586, addendum);
+        // - teachers of a course (local/adele:viewparticipants) and its enrolled
+        // participants (StudentView.vue) - but only of a course that EMBEDS
+        // this path. The check used to accept any course: a participant or
+        // teacher of an unrelated course read the roster of every path by
+        // passing the context of their own course, and a learner whose
+        // activity says 'Only own results' got the full roster through the
+        // context of a node course ADELE itself had enrolled them in.
+        $embedded = $coursecontext
+            && learning_paths::is_embedded_in_course((int) $params['learningpathid'], (int) $params['courseid']);
+        $isprivileged = learning_paths::has_learner_data_authority()
+            || ($embedded && learning_paths::can_view_participants($coursecontext));
+        if (!$isprivileged && !($embedded && is_enrolled($coursecontext, $USER->id))) {
             throw new \required_capability_exception(
-                $coursecontext,
+                $coursecontext ?: $context,
                 'local/adele:teacheredit',
                 'nopermissions',
                 ''
             );
         }
 
+        // Asked for through a course that embeds the path, the roster is that
+        // course's: its enrolled learners of the path, ranked among themselves
+        // (#588). An administrator asking outside such a course gets the path's roster.
+        if ($embedded) {
+            $params['scopecourseid'] = (int) $params['courseid'];
+        }
         $relations = learning_paths::get_learning_user_relations($params);
 
-        // The mod_adele setting 'Participant results' = 'Only own results' must
-        // hold HERE, not only in the client: the UserList.vue filter still
-        // shipped every participant's name, progress and rank to any enrolled
-        // student's browser (#569). Teachers and path editors keep the full
-        // roster; filtering after ranking keeps the caller's true rank.
-        if (!$isprivileged && isset($relations[0]) && self::only_own_results($context, $params)) {
+        // A teacher sees the learners the activity's groups give them (#12
+        // AK0-L1/L6, #16 AK0-M2/M4): through the activity's module context
+        // the group chosen there (a foreign group is refused); through any
+        // other context - the course, another module, an activity of another
+        // path - no more than the path's activities in the course give
+        // together. Before, only the module context of the path's activity
+        // was filtered, and the course context returned the whole roster.
+        if ($isprivileged && isset($relations[0])) {
+            $scope = \local_adele\cohort::teacher_scope(
+                $context,
+                (int) $params['courseid'],
+                (int) $params['learningpathid'],
+                (int) $params['groupid']
+            );
+            if ($scope !== null) {
+                $relations = self::rerank(array_values(array_filter(
+                    $relations,
+                    static fn($relation) => isset($scope[(int) $relation['id']])
+                )));
+            }
+        }
+
+        // A learner (#12 AK0-L2, #16 AK0-M4, decision 2026-11-22):
+        // - through the module context of an activity WITHOUT groups whose
+        // 'Participant results' says 'results of all other participants':
+        // the ranking of that activity's learners (cohort: course roster,
+        // active path, participation by role), ranked among themselves.
+        // The other rows carry no id and no username - a learner can open
+        // nobody's path, the client only needs a key;
+        // - everywhere else - 'only own results' (#569), an activity with
+        // groups (the rankings of a group are get_group_overview's), the
+        // course or any other context - the own row only. Filtering after
+        // ranking keeps the caller's true rank.
+        if (!$isprivileged && isset($relations[0])) {
             $ownid = (int) $USER->id;
-            $relations = array_values(array_filter(
-                $relations,
-                static function ($relation) use ($ownid) {
-                    return (int) $relation['id'] === $ownid;
+            $scope = \local_adele\cohort::learner_roster_scope(
+                $context,
+                (int) $params['courseid'],
+                (int) $params['learningpathid']
+            );
+            if ($scope !== null) {
+                $relations = self::rerank(array_values(array_filter(
+                    $relations,
+                    static fn($relation) => (int) $relation['id'] === $ownid || isset($scope[(int) $relation['id']])
+                )));
+                foreach ($relations as $index => &$relation) {
+                    if ((int) $relation['id'] !== $ownid) {
+                        $relation['id'] = -($index + 1);
+                        $relation['username'] = '';
+                    }
                 }
-            ));
+                unset($relation);
+            } else {
+                $relations = array_values(array_filter(
+                    $relations,
+                    static function ($relation) use ($ownid) {
+                        return (int) $relation['id'] === $ownid;
+                    }
+                ));
+            }
         }
 
         return $relations;
     }
 
     /**
-     * Whether the calling context demands the 'Only own results' filter (#569).
+     * Ranks again after a filter: the same rule as the roster (progress,
+     * then completed nodes; equal values share a rank).
      *
-     * Called from a mod_adele activity (module context) the instance's own
-     * userlist setting decides; for course-level calls the strictest embedding
-     * of this path in the course wins.
-     *
-     * @param context $context The context the SPA was booted with.
-     * @param array $params Validated parameters (learningpathid, courseid).
-     * @return bool
+     * @param array $relations Rows of the roster, in roster order.
+     * @return array
      */
-    protected static function only_own_results(context $context, array $params): bool {
-        global $DB;
-        if ($context->contextlevel == CONTEXT_MODULE) {
-            $cm = get_coursemodule_from_id('adele', $context->instanceid);
-            if ($cm) {
-                $userlist = $DB->get_field('adele', 'userlist', ['id' => $cm->instance]);
-                if ($userlist !== false) {
-                    return (int) $userlist == 2;
-                }
+    protected static function rerank(array $relations): array {
+        $previous = null;
+        foreach ($relations as $index => &$relation) {
+            if (
+                $previous !== null
+                && $previous['progress']['progress'] === $relation['progress']['progress']
+                && $previous['progress']['completed_nodes'] === $relation['progress']['completed_nodes']
+            ) {
+                $relation['rank'] = $previous['rank'];
+            } else {
+                $relation['rank'] = $index + 1;
             }
+            $previous = $relation;
         }
-        return $DB->record_exists('adele', [
-            'course' => $params['courseid'],
-            'learningpathid' => $params['learningpathid'],
-            'userlist' => 2,
-        ]);
+        unset($relation);
+        return $relations;
     }
 
     /**

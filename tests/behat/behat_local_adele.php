@@ -943,4 +943,137 @@ class behat_local_adele extends behat_base {
     public function i_trigger_the_learning_path_tab_return_refresh(): void {
         $this->getSession()->executeScript("window.dispatchEvent(new Event('focus'));");
     }
+
+    /**
+     * Nothing that runs is left in the rendered part of the page (local_adele #21): no <script>,
+     * no element with an event handler attribute (on...), no javascript: in a link, frame or form
+     * target. Checked on the live DOM the browser built from the v-html output.
+     *
+     * @Then /^no executable markup should exist in the "(?P<selector>[^"]+)" "css_element"$/
+     *
+     * @param string $selector CSS selector of the rendered region.
+     */
+    public function no_executable_markup_should_exist_in(string $selector): void {
+        $selectorjson = json_encode($selector, JSON_UNESCAPED_SLASHES);
+        $script = <<<JS
+            (function() {
+              const roots = Array.from(document.querySelectorAll($selectorjson));
+              if (!roots.length) {
+                return 'missing';
+              }
+              const found = [];
+              roots.forEach(function(root) {
+                root.querySelectorAll('*').forEach(function(el) {
+                  const tag = el.tagName.toLowerCase();
+                  if (tag === 'script') {
+                    found.push('<script>');
+                  }
+                  Array.from(el.attributes).forEach(function(attr) {
+                    const name = attr.name.toLowerCase();
+                    const value = (attr.value || '').replace(/[\\s\\u0000-\\u001f]+/g, '').toLowerCase();
+                    if (name.indexOf('on') === 0) {
+                      found.push('<' + tag + ' ' + name + '>');
+                    }
+                    if (['href', 'src', 'action', 'formaction', 'xlink:href'].indexOf(name) !== -1
+                        && value.indexOf('javascript:') === 0) {
+                      found.push('<' + tag + ' ' + name + '=javascript:>');
+                    }
+                  });
+                });
+              });
+              return found.join(', ');
+            })();
+            JS;
+        $found = (string) $this->getSession()->evaluateScript($script);
+        if ($found === 'missing') {
+            throw new \RuntimeException("No element matches '{$selector}'.");
+        }
+        if ($found !== '') {
+            throw new \RuntimeException("Executable markup in '{$selector}': {$found}");
+        }
+    }
+
+    /**
+     * A harmless test marker the fixtures' payloads would set if any of them ran.
+     *
+     * @Then /^the test marker "(?P<name>[a-z0-9_]+)" should not be set$/
+     *
+     * @param string $name Name of the global variable.
+     */
+    public function the_test_marker_should_not_be_set(string $name): void {
+        $namejson = json_encode($name);
+        $value = $this->getSession()->evaluateScript(
+            "(function() { return typeof window[$namejson] === 'undefined' ? '' : String(window[$namejson]); })();"
+        );
+        if ((string) $value !== '') {
+            throw new \RuntimeException("A payload ran: window.{$name} = {$value}.");
+        }
+    }
+
+    /**
+     * Allowed markup of an author stays markup: an element of the given tag with the text is shown.
+     *
+     * @Then /^I should see "(?P<text>[^"]+)" as "(?P<tag>[a-z0-9]+)" markup in the "(?P<selector>[^"]+)" "css_element"$/
+     *
+     * @param string $text     The text of the element.
+     * @param string $tag      The tag the author used (e.g. b).
+     * @param string $selector CSS selector of the rendered region.
+     */
+    public function i_should_see_text_as_markup_in(string $text, string $tag, string $selector): void {
+        $args = json_encode([$selector, $tag, $text], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $script = <<<JS
+            (function(a) {
+              return Array.from(document.querySelectorAll(a[0])).some(function(root) {
+                return Array.from(root.querySelectorAll(a[1])).some(function(el) {
+                  return el.textContent.indexOf(a[2]) !== -1 && el.getClientRects().length > 0;
+                });
+              });
+            })($args);
+            JS;
+        if (!$this->getSession()->evaluateScript($script)) {
+            $sel = json_encode($selector, JSON_UNESCAPED_SLASHES);
+            $html = (string) $this->getSession()->evaluateScript(
+                "(function() { const r = document.querySelector($sel); return r ? r.innerHTML.slice(0, 1500) : '(none)'; })();"
+            );
+            throw new \RuntimeException("No visible <{$tag}> with '{$text}' in '{$selector}'. It holds: {$html}");
+        }
+    }
+
+    /**
+     * The value of a form field (input, textarea) contains a text.
+     *
+     * @Then /^the value of the "(?P<selector>[^"]+)" "css_element" should contain "(?P<text>[^"]+)"$/
+     *
+     * @param string $selector CSS selector of the field.
+     * @param string $text     The text.
+     */
+    public function the_value_of_should_contain(string $selector, string $text): void {
+        $value = (string) $this->find('css_element', $selector)->getValue();
+        if (strpos($value, $text) === false) {
+            throw new \RuntimeException("'{$selector}' has the value '{$value}', not containing '{$text}'.");
+        }
+    }
+
+    /**
+     * A click dispatched on an element of the Vue Flow canvas (cards overlap or sit partly off
+     * screen, where a native click is reported as not interactable).
+     *
+     * @When /^I click on "(?P<selector>[^"]+)" "css_element" using javascript$/
+     *
+     * @param string $selector CSS selector of the element.
+     */
+    public function i_click_on_css_element_using_javascript(string $selector): void {
+        $selectorjson = json_encode($selector, JSON_UNESCAPED_SLASHES);
+        $script = <<<JS
+            (function() {
+              const el = document.querySelector($selectorjson);
+              if (!el) {
+                throw new Error('No element matches ' + $selectorjson);
+              }
+              el.scrollIntoView({block: 'center', inline: 'center'});
+              el.click();
+            })();
+            JS;
+        $this->getSession()->executeScript($script);
+    }
 }

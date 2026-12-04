@@ -76,18 +76,22 @@ class node_completion {
                     // membership are independent of which plugin performs the
                     // enrolment.
                     if (!isset($node->data->first_enrolled)) {
-                        $node->data->first_enrolled = time();
+                        $node->data->first_enrolled = \core\di::get(\core\clock::class)->time();
                         $firstenrollededit = true;
                     }
                     adhoc_task_helper::set_scheduled_adhoc_tasks(
                         json_decode(json_encode($node), true),
                         $event->other['userpath']
                     );
-                    self::enrol_user_group(
-                        $userpath->tree->nodes,
-                        $subscribecourse,
-                        $event->other['userpath']->user_id
-                    );
+                    // A course deleted since it was put into the path has no
+                    // groups and gets no enrolment (#601).
+                    if (learning_path_update::get_course($subscribecourse)) {
+                        self::enrol_user_group(
+                            $userpath->tree->nodes,
+                            $subscribecourse,
+                            $event->other['userpath']->user_id
+                        );
+                    }
                 }
             }
         }

@@ -25,7 +25,9 @@
   // Import needed libraries
   import { computed, ref, watch } from 'vue';
   import { useStore } from 'vuex';
+import { appDomId } from '../../composables/domIds';
   import * as nodeColors from '../../config/nodeColors';
+  import { expandedCoursePanelId, expandedCourseTitle } from '../../composables/nodesHelper/expandedCourse';
 
   const props = defineProps({
     courses: {
@@ -51,6 +53,37 @@
   const toggleCard = () => {
     showCard.value = !showCard.value
   }
+  // The i symbol is a button with a name and a state, so that the card opens
+  // without a mouse (#591); Escape closes. Its click bubbles to the container,
+  // which toggles - the card itself stays clickable as before.
+  // Escape closes an open card - and only then is it used up; with the card
+  // closed it goes on and folds the stack (#17, TP-08).
+  const closeCard = (event) => {
+    if (showCard.value) {
+      showCard.value = false
+      if (event) {
+        event.stopPropagation()
+        event.preventDefault()
+      }
+    }
+  }
+  // One id per panel: stack and course (#17) - `courses` is a list, its `id`
+  // was undefined, so every panel's card had the same id.
+  const panelKey = computed(() =>
+    expandedCoursePanelId(
+      props.data?.node_id ?? 'node',
+      props.data?.course_id ?? props.courses?.id ?? props.courses?.[0]?.id?.[0] ?? 'course'
+    )
+  )
+  const cardId = computed(() => appDomId(store, panelKey.value + '-information'))
+  const toggleLabel = computed(() => {
+    const what = store.state.strings.a11y_node_information || ''
+    // The course's name also where the store's course list does not hold it
+    // (a learner's filtered list, #457).
+    const course = (props.courses[0] && (props.courses[0].givenname || props.courses[0].fullname))
+      || expandedCourseTitle(props.data, props.data?.course_id, store.state.availablecourses)
+    return course ? what + ': ' + course : what
+  })
   // Keep original card background
   const backgroundColor = computed(() => store.state.strings.LIGHT_GRAY)
 
@@ -89,19 +122,30 @@
 <template>
   <div
     class="icon-container "
-    :class="{ 'card-hover': showCard, [courses.id + '_node_info_listener']: true}"
+    :class="{ 'card-hover': showCard, [panelKey + '_node_info_listener']: true}"
     @click="toggleCard()"
+    @keydown.esc="closeCard"
   >
     <div>
-      <div
+      <button
+        type="button"
         class="information"
         :style="{ backgroundColor: iconBackgroundColor }"
+        :aria-label="toggleLabel"
+        :aria-expanded="showCard ? 'true' : 'false'"
+        :aria-controls="cardId"
+        @keydown.enter.stop
+        @keydown.space.stop
       >
-        <i :class="['fas', iconClass]" />
-      </div>
+        <i
+          :class="['fas', iconClass]"
+          aria-hidden="true"
+        />
+      </button>
       <transition name="unfold">
         <div
           v-if="showCard"
+          :id="cardId"
           class="additional-card"
           :style="{ backgroundColor: backgroundColor}"
         >
@@ -172,6 +216,8 @@
 }
 
 .information {
+  cursor: pointer;
+  padding: 0;
   display: inline-flex;
   justify-content: center;
   align-items: center;

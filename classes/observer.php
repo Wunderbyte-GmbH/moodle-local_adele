@@ -52,6 +52,16 @@ class local_adele_observer {
     }
 
     /**
+     * Observer for role_assigned: a new participant of a course becomes a
+     * learner of the paths it embeds (#587).
+     *
+     * @param \core\event\role_assigned $event
+     */
+    public static function role_assigned_in_course(\core\event\role_assigned $event) {
+        enrollment::role_assigned_in_course($event);
+    }
+
+    /**
      * Observer for the assign_assistant_to_role event
      *
      * @param \core\event\role_assigned $event
@@ -147,5 +157,8 @@ class local_adele_observer {
      */
     public static function user_deleted(base $event) {
         \local_adele\ownership::handle_user_deleted((int) $event->objectid);
+        // Where a deleted person was last seen goes with them (#14).
+        global $DB;
+        $DB->delete_records('local_adele_activity', ['userid' => (int) $event->objectid]);
     }
 }

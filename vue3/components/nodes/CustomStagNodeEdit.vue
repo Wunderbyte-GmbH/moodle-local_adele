@@ -27,6 +27,7 @@ import { Handle, Position } from '@vue-flow/core'
 import absUrl from '../../composables/absUrl';
 import { computed, ref, onMounted } from 'vue'
 import { useStore } from 'vuex'
+import { appDomId } from '../../composables/domIds';
 import CompletionOutPutItem from '../completion/CompletionOutPutItem.vue'
 import RestrictionOutPutItem from '../restriction/RestrictionOutPutItem.vue'
 import UserInformation from '../nodes_items/UserInformation.vue';
@@ -34,13 +35,25 @@ import CourseCarousel from '../nodes_items/CourseCarousel.vue'
 import CourseCompletion from '../nodes_items/CourseCompletion.vue'
 import ProgressBar from '../nodes_items/ProgressBar.vue'
 import ExpandedCourses from '../nodes_items/ExpandedCourses.vue'
+import { stackControls, stackToggleId } from '../../composables/nodesHelper/expandedCourse'
 import NodeInformation from '../nodes_items/NodeInformation.vue'
 import truncatedText from '../../composables/nodesHelper/truncatedText'
 import MasterConditions from '../nodes_items/MasterConditions.vue';
 import { expandedStacks } from '../../composables/flowHelper/expandedStacks';
+import { useNodeStatus } from '../../composables/useNodeStatus';
 
 // Load Store
 const store = useStore();
+// Machine-readable identity and state of this node (#574) and its accessible
+// name (#575 B1). All three come from useNodeStatus, the single derivation
+// shared with the icon the sighted user sees; role="group" is what makes the
+// name reachable for an assistive technology - aria-label on a bare div is
+// not exposed.
+const { status: nodeStatus, accessibleName: nodeAccessibleName } = useNodeStatus(
+  computed(() => props.data),
+  computed(() => store.state.strings)
+);
+
 const date = ref({})
 const progress = ref(0);
 
@@ -155,6 +168,34 @@ const enableButton = () => {
   isBlocked.value = false
 };
 
+// The expand button of the stack: its state, what it controls, and Escape
+// folds the stack from its button or from one of its panels; the button then
+// keeps / takes the keyboard focus (#17, TP-08).
+const toggleButton = ref(null)
+// Prefixed per application (#18), as is every panel id it controls.
+const toggleId = computed(() => appDomId(store, stackToggleId(props.data.node_id)))
+const toggleControls = computed(() =>
+  courseExpanded.value
+    ? stackControls(props.data.node_id, props.data.course_node_id).split(' ').map((id) => appDomId(store, id)).join(' ')
+    : undefined
+)
+const toggleLabel = computed(() =>
+  (courseExpanded.value ? store.state.strings.collapse_courses : store.state.strings.expand_courses)
+  + ': ' + (props.data.fullname || store.state.strings.nodes_collection)
+)
+const collapseCourses = () => {
+  if (courseExpanded.value && !isBlocked.value) {
+    expandCourses()
+  }
+  // Escape is a keyboard action: the focus it moves is to be shown. In
+  // Firefox it was not (CI 2026-10-18, S17: :focus-visible false after
+  // Escape); focusVisible asks the browser to show it. Browsers without the
+  // option ignore it.
+  if (toggleButton.value && toggleButton.value.focus) {
+    toggleButton.value.focus({ preventScroll: true, focusVisible: true })
+  }
+}
+
 
 const parentStyle = {
   borderColor: store.state.strings.DEEP_SKY_BLUE,
@@ -162,6 +203,11 @@ const parentStyle = {
 };
 
 const expandCourses = () => {
+  // While the panels fold in or out the button rests - marked, not disabled:
+  // a disabled button would drop the keyboard focus (TP-08).
+  if (isBlocked.value) {
+    return
+  }
   courseExpanded.value = !courseExpanded.value
   // Remember the expand state so it survives a canvas remount (#485).
   expandedStacks[props.data.node_id] = courseExpanded.value
@@ -175,6 +221,10 @@ const expandCourses = () => {
 
 <template>
   <div
+    role="group"
+    :aria-label="nodeAccessibleName"
+    :data-testid="'learningpath-node-' + data.node_id"
+    :data-status="nodeStatus"
     @click="emit('node-clicked', props.data)"
   >
     <div
@@ -222,17 +272,29 @@ const expandCourses = () => {
           <div class="overlay">
             <button
               v-if="active"
+              :id="toggleId"
+              ref="toggleButton"
+              type="button"
               class="icon-link"
               :title="courseExpanded ? store.state.strings.collapse_courses : store.state.strings.expand_courses"
-              :disabled="isBlocked"
+              :aria-label="toggleLabel"
+              :aria-expanded="courseExpanded ? 'true' : 'false'"
+              :aria-controls="toggleControls"
+              :data-testid="'stack-toggle-' + data.node_id"
+              :aria-disabled="isBlocked ? 'true' : undefined"
               @click.stop="expandCourses"
+              @keydown.esc.stop.prevent="collapseCourses"
             >
-              <i :class="['fa', courseExpanded ? 'fa-minus-circle' : 'fa-plus-circle']" />
+              <i
+                :class="['fa', courseExpanded ? 'fa-minus-circle' : 'fa-plus-circle']"
+                aria-hidden="true"
+              />
             </button>
             <button
               v-else
               class="icon-link"
               :title="store.state.strings.locked"
+              :aria-label="store.state.strings.locked + ': ' + (data.fullname || store.state.strings.nodes_collection)"
             >
               <i :class="'fas fa-lock'" />
             </button>
@@ -249,12 +311,12 @@ const expandCourses = () => {
           </div>
         </div>
         <div v-if="store.state.view !=='student'">
-          <div v-if="data.manualrestriction">
+          <div v-if="store.state.canedit !== false && data.manualrestriction">
             <RestrictionOutPutItem
               :data="data"
             />
           </div>
-          <div v-if="data.manualcompletion">
+          <div v-if="store.state.canedit !== false && data.manualcompletion">
             <CompletionOutPutItem :data="data" />
           </div>
         </div>
@@ -262,10 +324,11 @@ const expandCourses = () => {
           <ExpandedCourses
             :data="data"
             @doneFolding="enableButton"
+            @collapse="collapseCourses"
           />
         </div>
         <MasterConditions
-            v-if="store.state.view == 'teacher'"
+            v-if="store.state.view == 'teacher' && store.state.canedit !== false"
             class="col-12"
             :data="data"
           />
@@ -359,6 +422,13 @@ const expandCourses = () => {
 }
 .icon-link:hover {
   color: lightgray; /* Hover effect */
+}
+/* A visible focus on the dark overlay (TP-08). */
+.icon-link:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px #0f6cbf;
+  border-radius: 4px;
 }
 
 .inactive-node{

@@ -79,42 +79,55 @@ class get_lp_user_path_relation extends external_api {
         // The validate_context() call is removed again —
         // real CI run showed it broke a legitimate case. For CONTEXT_COURSE,
         // validate_context() effectively requires course ENROLMENT
-        // (require_login($course, ...) internally), but a learning-path
-        // editor's authority here comes from local_adele_lp_editors/
-        // canmanage/check_access() (path-level), not from being enrolled in
-        // whichever course this context happens to be. A manager or
-        // path-editor reading data scoped to a course they do not teach is
-        // the normal case here, not an edge case — the actual security
-        // boundary is the capability/ownership check a few lines below,
-        // which validate_context() does not add to.
+        // (require_login($course, ...) internally), but a right over the
+        // learners of a course can be held without one - through a role
+        // assigned above the course, or as a site administrator. The actual
+        // security boundary is the check a few lines below, which
+        // validate_context() does not add to.
         require_capability('local/adele:view', $context);
-        if ($context->contextlevel == CONTEXT_COURSE) {
-            $params['courseid'] = $context->instanceid;
-        } else {
-            $coursecontext = $context->get_course_context();
-            $params['courseid'] = $coursecontext->instanceid;
-        }
+        // The context is client input; outside any course it carries no
+        // course rights.
+        $coursecontext = $context->get_course_context(false);
+        $params['courseid'] = $coursecontext ? (int) $coursecontext->instanceid : 0;
 
         // Local/adele:view is granted to the `user` archetype, so every
         // authenticated user holds it - it is NOT a boundary. This getter returns the
         // requested user's email plus their full progress snapshot, so reading a path
-        // that is not your own must be restricted to a course teacher (:teacheredit,
-        // resolved up the module/course context) or an editor/manager/assistant
-        // (check_access() - the same gate the editor UI itself uses to grant access);
+        // that is not your own must be restricted to a site administrator
+        // (has_learner_data_authority() - NOT the people who build or manage paths,
+        // #586 addendum) or a course teacher (:viewparticipants, resolved up the module/course context);
         // otherwise any student could read any other student's progress + email by id
-        // (IDOR). The owner viewing their own path is always allowed (StudentView.vue
+        // (IDOR). The teacher's right counts only in a course that EMBEDS this path:
+        // it used to count in any course, so a teacher of an unrelated course read
+        // every learner of every path by passing the context of their own course.
+        // The owner viewing their own path is always allowed (StudentView.vue
         // passes userId == own).
         if (
             (int)$params['userpathid'] !== (int)$USER->id
-                && !has_capability('local/adele:teacheredit', $context)
-                && !learning_paths::check_access()
+            && !learning_paths::has_learner_data_authority()
         ) {
-            throw new \required_capability_exception(
-                $context,
-                'local/adele:teacheredit',
-                'nopermissions',
-                ''
-            );
+            // ... and it covers the learners of that course, not the ones
+            // another course brought to the same path (#588).
+            $teacherhere = $coursecontext
+                && learning_paths::is_embedded_in_course((int) $params['learningpathid'], (int) $params['courseid'])
+                && learning_paths::can_view_participants($context)
+                && learning_paths::is_roster_member((int) $params['courseid'], (int) $params['userpathid'])
+                // ... and of the learners the activity's groups give the
+                // teacher (#12 AK0-L6, #16 AK0-M4), whichever context is named.
+                && \local_adele\cohort::teacher_may_see(
+                    $context,
+                    (int) $params['courseid'],
+                    (int) $params['learningpathid'],
+                    (int) $params['userpathid']
+                );
+            if (!$teacherhere) {
+                throw new \required_capability_exception(
+                    $context,
+                    'local/adele:teacheredit',
+                    'nopermissions',
+                    ''
+                );
+            }
         }
 
         return learning_paths::get_learning_user_relation($params);

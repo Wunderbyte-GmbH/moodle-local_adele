@@ -1,15 +1,14 @@
 name: Playwright smoke
 
 # Browser smoke tests. They need a live Moodle site, so they run separately
-# from the moodle-plugin-ci pipeline: manual and weekly by default, to keep
+# from the moodle-plugin-ci pipeline: manual only, to keep
 # pull request runs fast.
 #
 # NOTE: workflow_dispatch only appears in the Actions UI once this file exists
 # on the repository's DEFAULT branch.
+# Manual only (decision 2026-11-19): no schedule - a run is started by hand.
 "on":
   workflow_dispatch:
-  schedule:
-    - cron: '0 3 * * 1'
 
 jobs:
   playwright:
@@ -35,21 +34,33 @@ jobs:
 
     steps:
       - name: Check out plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: plugin
+
+      # Which state was tested, at the top of the summary: the runs of
+      # 2026-11-23 had been started on "main" and tested old code with old
+      # tests (checkout and failures of an earlier delivery), which nothing
+      # in the run said plainly.
+      - name: Name the tested state
+        run: |
+          version=$(sed -n 's/^\$plugin->version *= *\([0-9]*\).*/\1/p' plugin/version.php)
+          echo "**Tested:** branch \`$GITHUB_REF_NAME\`, commit \`${GITHUB_SHA::8}\`, version \`$version\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_REF_NAME" != "development" ]; then
+            echo "::warning title=Not the development branch::This run tests '$GITHUB_REF_NAME' (version $version). The current state is on 'development' - choose it under 'Use workflow from'."
+          fi
 
       - name: Set up PHP
         uses: shivammathur/setup-php@v2
         with:
           # mod_adele requires Moodle 4.5, and the whole trio installs only
           # together, so the PHP version follows the moodle-plugin-ci matrix.
-          php-version: '8.1'
+          php-version: '8.2'
           extensions: pgsql, gd, intl, zip, soap, mbstring, curl, xml, exif
           ini-values: max_input_vars=5000
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -70,9 +81,9 @@ jobs:
             local sib="$1" dest="$2" src="/tmp/src_$1"
             rm -rf "$src" "moodle/$dest"
             git clone --depth 1 --branch "$SIBLING_REF" \
-              "https://github.com/ralferlebach/moodle-${sib}_adele.git" "$src" \
+              "https://github.com/${GITHUB_REPOSITORY_OWNER}/moodle-${sib}_adele.git" "$src" \
               || git clone --depth 1 \
-                 "https://github.com/ralferlebach/moodle-${sib}_adele.git" "$src"
+                 "https://github.com/${GITHUB_REPOSITORY_OWNER}/moodle-${sib}_adele.git" "$src"
             mkdir -p "$(dirname "moodle/$dest")"
             cp -a "$src" "moodle/$dest"
             rm -rf "moodle/$dest/.git"
@@ -150,6 +161,32 @@ jobs:
             exit 1
           fi
 
+      - name: Seed the shipped test fixtures
+        run: |
+          cd moodle
+          # The fixture courses, accounts and learning paths ship with the
+          # plugin (tests/playwright/fixtures), so nothing is fetched here:
+          # a suite that clones its own data is green or red depending on a
+          # repository nobody in this run is watching.
+          #
+          # Same transfer as above: strip "export " and the quotes, because
+          # $GITHUB_ENV takes bare KEY=value.
+          ADELE_SEED_I_KNOW=1 php "$PLUGIN_PATH/tests/playwright/seed_fixtures.php" \
+            > /tmp/adele-fixtures.env
+          echo "Fixture variables:"
+          sed -n "s/^export \([A-Z_][A-Z0-9_]*\)=.*/  \1/p" /tmp/adele-fixtures.env
+          sed -n "s/^export \([A-Z_][A-Z0-9_]*\)='\(.*\)'$/\1=\2/p" \
+            /tmp/adele-fixtures.env >> "$GITHUB_ENV"
+
+          # The fixture seed must produce at least the path the specs name;
+          # an empty transfer would otherwise surface much later as a
+          # missing environment variable in an unrelated test.
+          if ! grep -q "^export ADELE_FIXTURE_PATH_" /tmp/adele-fixtures.env; then
+            echo "The fixture seed imported no learning path."
+            cat /tmp/adele-fixtures.env
+            exit 1
+          fi
+
       - name: Install Playwright and browsers
         run: |
           cd "moodle/$PLUGIN_PATH/tests/playwright"
@@ -173,7 +210,7 @@ jobs:
           PHP_CLI_SERVER_WORKERS=8 php -S 127.0.0.1:8000 -t "$GITHUB_WORKSPACE/moodle" \
             >/tmp/moodle-server.log 2>&1 &
           ready=0
-          for i in $(seq 1 40); do
+          for _ in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
               http://127.0.0.1:8000/login/index.php || true)
             if [ "$code" = "200" ]; then ready=1; break; fi
@@ -230,31 +267,28 @@ jobs:
           fi
           echo "Eingesammelt:"; ls -1 "$dest"
 
-      - name: Upload failures only
+      # Videos (decision 2026-11-22): a red run delivers only those of the
+      # failed tests (results.json comes from the JSON reporter in
+      # playwright.config.ts); green and cancelled runs keep all of them.
+      - name: Keep the videos of the failed tests only
         if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-failures
-          path: ${{ runner.temp }}/playwright-failures
-          retention-days: 7
-          if-no-files-found: ignore
+        run: |
+          dir="moodle/$PLUGIN_PATH/tests/playwright"
+          node plugin/tests/e2e/support/keep-failed-videos.mjs \
+            "$dir/results.json" "$dir/playwright-report" "$dir/test-results" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # Two mutually exclusive artefacts, chosen by outcome.
-      #
-      # Green: the full report including videos. It documents the intended
-      # journey and its screenshots are reused as illustrations, so a passing
-      # run has to leave something to look at.
-      #
-      # Red: only the directories of the tests that actually failed, above,
-      # and without videos - a failed run's evidence is a small subset of a
-      # report that otherwise runs to tens of megabytes.
-      - name: Upload full report with videos
-        if: success()
-        uses: actions/upload-artifact@v4
+      # ONE artefact, always: passed, failed or cancelled. On a red run the
+      # recordings of the failed tests are what explains the failure, so they
+      # are in it; those of the passed tests are not (step above).
+      - name: Upload report with videos
+        if: always()
+        uses: actions/upload-artifact@v6
         with:
-          name: playwright-report-with-videos
+          name: playwright-report-local_adele-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             moodle/${{ env.PLUGIN_PATH }}/tests/playwright/playwright-report
             moodle/${{ env.PLUGIN_PATH }}/tests/playwright/test-results
-          retention-days: 7
-          if-no-files-found: ignore
+            ${{ runner.temp }}/playwright-failures
+          retention-days: 14
+          if-no-files-found: warn

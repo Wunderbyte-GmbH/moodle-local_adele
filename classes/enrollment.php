@@ -45,13 +45,60 @@ class enrollment {
      * @param object $event
      */
     public static function enrolled($event) {
+        // An enrolment ADELE created itself - into a node course or a host
+        // course of some learning path - is not taking part in a course.
+        // Counting it would carry the person into every other path embedded
+        // there, and from there on through shared courses (mod_adele #37).
+        if ((($event->other ?? [])['enrol'] ?? '') === 'adele') {
+            return;
+        }
         $params = $event;
+        // Being enrolled is not taking part: a teacher is enrolled too (#587).
+        // At the moment of user_enrolment_created the role is not assigned
+        // yet (core assigns it after the event) - the participant is picked
+        // up by role_assigned_in_course() a moment later.
+        if (!enrol_state::is_participant((int) $params->courseid, (int) $params->relateduserid)) {
+            return;
+        }
+        // ... and only with an effective enrolment of one's own: a suspended
+        // or not (yet) valid enrolment carries nothing (mod_adele #30).
+        if (!enrol_state::get_effectively_enrolled_courseids((int) $params->relateduserid, [(int) $params->courseid])) {
+            return;
+        }
         $learningpaths = self::buildsqlquerypath($params->courseid);
         if ($learningpaths) {
             foreach ($learningpaths as $learningpath) {
                 self::subscribe_user_to_learning_path($learningpath, $params, $params->courseid);
             }
         }
+    }
+
+    /**
+     * Somebody was given a role in a course: if that makes them a participant
+     * of a course they are enrolled in, they become a learner of the paths it
+     * embeds (#587). This is what subscribes on an ordinary enrolment - the
+     * role comes after the enrolment event - and what picks up a teacher who
+     * becomes a participant.
+     *
+     * @param \core\event\role_assigned $event The event.
+     */
+    public static function role_assigned_in_course($event) {
+        $context = $event->get_context();
+        if (!$context || $context->contextlevel != CONTEXT_COURSE) {
+            return;
+        }
+        // ADELE's own role bookkeeping is not taking part (mod_adele #37).
+        if ((($event->other ?? [])['component'] ?? '') === 'enrol_adele') {
+            return;
+        }
+        if (!enrol_state::get_effectively_enrolled_courseids((int) $event->relateduserid, [(int) $context->instanceid])) {
+            return;
+        }
+        self::enrolled((object) [
+            'courseid' => (int) $context->instanceid,
+            'relateduserid' => (int) $event->relateduserid,
+            'userid' => (int) $event->userid,
+        ]);
     }
 
     /**
@@ -80,8 +127,8 @@ class enrollment {
                     'course_id' => (int) ($courseid ?? 0),
                     'learning_path_id' => $learningpath->id,
                     'status' => 'active',
-                    'timecreated' => time(),
-                    'timemodified' => time(),
+                    'timecreated' => \core\di::get(\core\clock::class)->time(),
+                    'timemodified' => \core\di::get(\core\clock::class)->time(),
                     'createdby' => $params->userid,
                     'json' => json_encode([
                         // An empty learning path has no 'tree' yet; default to an empty

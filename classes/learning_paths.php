@@ -71,13 +71,15 @@ class learning_paths {
         $data->name = $params['name'];
         $data->description = $params['description'];
         $data->image = $params['image'];
-        $data->timemodified = time();
-        $data->json = $params['json'];
+        $data->timemodified = \core\di::get(\core\clock::class)->time();
+        // One edge per connection, whatever the client sent (local_adele #603).
+        [$data->json] = path_edges::normalize_json($params['json']);
         $id = 0;
         if ($params['learningpathid'] == 0) {
-            $data->timecreated = time();
+            $data->timecreated = \core\di::get(\core\clock::class)->time();
             $data->createdby = $params['userid'] ?? 0;
-            $id = $DB->insert_record('local_adele_learning_paths', (object)$data);
+            // The path and its node index in one transaction (#20, N04).
+            $id = node_index::insert(fn() => $DB->insert_record('local_adele_learning_paths', (object) $data));
             // Trigger catscale created event.
             $event = learnpath_created::create([
                 'objectid' => $id,
@@ -91,7 +93,7 @@ class learning_paths {
         } else {
             $id = $params['learningpathid'];
             $data->id = $id;
-            $DB->update_record('local_adele_learning_paths', $data);
+            node_index::write((int) $id, fn() => $DB->update_record('local_adele_learning_paths', $data));
             // Trigger catscale created event.
             $event = learnpath_updated::create([
                 'objectid' => $data->id,
@@ -198,10 +200,10 @@ class learning_paths {
         global $DB;
         $data = new stdClass();
         $data->id = $params['id'];
-        $data->json = $params['json'];
+        [$data->json] = path_edges::normalize_json($params['json']);
         $data->createdby = '100';
-        $data->timemodified = time();
-        return $DB->update_record('local_adele_learning_paths', $data);
+        $data->timemodified = \core\di::get(\core\clock::class)->time();
+        return node_index::write((int) $data->id, fn() => $DB->update_record('local_adele_learning_paths', $data));
     }
 
     /**
@@ -290,6 +292,9 @@ class learning_paths {
         );
         $learningpath = self::get_image_paths($learningpath);
         $learningpath = (array) $learningpath;
+        // Drawn with one edge per connection, also before the path is saved
+        // again (local_adele #603).
+        [$learningpath['json']] = path_edges::normalize_json($learningpath['json'] ?? null);
         // Owner info for the editors panel: golden crown + "Owner:" label (#488),
         // orphaned marker when the owner vanished (#571).
         $ownerid = (int) ($learningpath['createdby'] ?? 0);
@@ -379,13 +384,15 @@ class learning_paths {
                 $copyindex++;
             }
             $learningpath->id = null;
+            // The copy gets one edge per connection (local_adele #603).
+            [$learningpath->json] = path_edges::normalize_json($learningpath->json);
             $learningpath->createdby = $USER->id;
             if ($copyindex > 1) {
                 $learningpath->name .= ' ' . $copyindex;
             }
-            $learningpath->timecreated = time();
-            $learningpath->timemodified = time();
-            $id = $DB->insert_record('local_adele_learning_paths', $learningpath);
+            $learningpath->timecreated = \core\di::get(\core\clock::class)->time();
+            $learningpath->timemodified = \core\di::get(\core\clock::class)->time();
+            $id = node_index::insert(fn() => $DB->insert_record('local_adele_learning_paths', $learningpath));
             // Trigger catscale created event.
             $event = learnpath_created::create([
                 'objectid' => $id,
@@ -418,7 +425,11 @@ class learning_paths {
         // BEFORE the path record disappears (no-op when enrol_adele is absent).
         enrol_state::request_purge((int) $params['learningpathid']);
 
-        $result = $DB->delete_records('local_adele_learning_paths', ['id' => $params['learningpathid']]);
+        // The path and its index rows go together (#20, N04).
+        $result = node_index::write(
+            (int) $params['learningpathid'],
+            fn() => $DB->delete_records('local_adele_learning_paths', ['id' => $params['learningpathid']])
+        );
         if ($result) {
             // Clean up editor membership for the deleted path (the per-user path_user
             // snapshots are deliberately kept - see #446 - so students still get the
@@ -474,15 +485,44 @@ class learning_paths {
             'learning_path_id' => (int)$data['learningpathid'],
         ];
 
+        // The roster of an embedding belongs to its course (#588): learners
+        // of the path AND enrolled in that course - not the learners another
+        // course brought to the same path. Enrolled means enrolled, active or
+        // suspended: host mode "hidden" keeps its learners suspended in the
+        // host course, and their teacher must still see them. This is NOT the
+        // course_id column discussed above (that one only records where the
+        // snapshot was first triggered); it is the course's real enrolments.
+        // Without a scope - path authority outside any course - the roster is
+        // the path's. Ranks are given below, within whatever set this yields.
+        $scopejoin = '';
+        if (!empty($data['scopecourseid'])) {
+            [$enrolledsql, $enrolledparams] = self::roster_members_sql((int) $data['scopecourseid']);
+            $scopejoin = "JOIN ({$enrolledsql}) scope ON scope.id = lpu.user_id";
+            $params = array_merge($params, $enrolledparams);
+        }
+
         $sql = "SELECT lpu.user_id, lpu.status, lpu.json, usr.username,
             usr.firstname, usr.lastname, usr.email
             FROM {local_adele_path_user} lpu
             LEFT JOIN {user} usr ON lpu.user_id = usr.id
+            {$scopejoin}
             WHERE lpu.learning_path_id = :learning_path_id
             AND lpu.status = 'active'";
 
         $userpathlist = [];
         $records = $DB->get_records_sql($sql, $params);
+        // The course's teachers are not its learners (#587): whoever is in
+        // the course by own right without taking part does not belong on its
+        // roster, even while a snapshot from before still exists.
+        if (!empty($data['scopecourseid']) && $records) {
+            $staff = array_flip(enrol_state::get_nonparticipant_userids(
+                (int) $data['scopecourseid'],
+                array_map('intval', array_column($records, 'user_id'))
+            ));
+            $records = array_filter($records, static function ($record) use ($staff) {
+                return !isset($staff[(int) $record->user_id]);
+            });
+        }
         try {
             foreach ($records as $record) {
                 $record->json = json_decode($record->json);
@@ -683,7 +723,7 @@ class learning_paths {
             'userpathid' => (int)$data['userpathid'],
         ];
 
-        $sql = "SELECT lpu.id, lpu.user_id, lpu.json, lpu.last_seen_by_owner, usr.username,
+        $sql = "SELECT lpu.id, lpu.user_id, lpu.json, lpu.last_seen_by_owner, lpu.timecreated, usr.username,
             usr.firstname, usr.lastname, usr.email, lpu.json, lap.image
             FROM {local_adele_path_user} lpu
             LEFT JOIN {user} usr ON lpu.user_id = usr.id
@@ -728,8 +768,15 @@ class learning_paths {
             }
             // Re-render the feedback/info strings in the CURRENT (viewer's) language so they follow
             // a language switch instead of the language the recompute happened to run in (#493).
-            $record->json = relation_update::rerender_feedback_language($record->json, $record->user_id);
+            $record->json = relation_update::rerender_feedback_language(
+                $record->json,
+                $record->user_id,
+                (int) ($record->timecreated ?? 0)
+            );
             $record->json = self::addnodemanualcondition($record->json, $record->user_id);
+            // What the view renders as HTML leaves cleaned: reading a path is not trusting its
+            // authors' markup (local_adele #21).
+            $record->json = output_guard::clean_path_json($record->json);
             return (array)$record;
         }
         return [
@@ -772,8 +819,12 @@ class learning_paths {
             }
         }
         $coursenames = $courseids
-            ? $DB->get_records_list('course', 'id', array_values($courseids), '', 'id, fullname')
+            ? $DB->get_records_list('course', 'id', array_values($courseids), '', 'id, fullname, shortname')
             : [];
+        // A person's path is drawn with one edge per connection (local_adele #603).
+        if (isset($json->tree->edges) && is_array($json->tree->edges)) {
+            $json->tree->edges = path_edges::normalize($json->tree->edges)['edges'];
+        }
 
         foreach ($json->tree->nodes as $node) {
             $node->draggable = false;
@@ -829,9 +880,11 @@ class learning_paths {
      * Attach resolved course full names to a node's course_node_id_description,
      * so the frontend can label course cards independently of the filtered
      * availablecourses pool (issue #457). Existing (teacher-given) names are kept.
+     * The course's own short and full name go beside it, so a panel of a
+     * stacked node names its course unmistakably (mod_adele #17).
      *
      * @param object $node The decoded learning-path node.
-     * @param array $coursenames Map of courseid => record with ->fullname.
+     * @param array $coursenames Map of courseid => record with ->fullname (and ->shortname).
      * @return void
      */
     public static function attachcoursenames($node, $coursenames) {
@@ -854,6 +907,10 @@ class learning_paths {
                 // Use the raw fullname, matching how get_availablecourses already
                 // exposes course names (c.fullname, PARAM_TEXT, no format_string).
                 $node->data->course_node_id_description->{$key}->fullname = $coursenames[$courseid]->fullname;
+            }
+            $node->data->course_node_id_description->{$key}->coursefullname = $coursenames[$courseid]->fullname;
+            if (isset($coursenames[$courseid]->shortname)) {
+                $node->data->course_node_id_description->{$key}->shortname = $coursenames[$courseid]->shortname;
             }
         }
     }
@@ -922,7 +979,10 @@ class learning_paths {
         $completioncolumnprogress = [];
         foreach ($node->data->course_node_id as $coursenodeid) {
             $course = learning_path_update::get_course($coursenodeid);
-            $courseprogrressarray[$coursenodeid] = (int) progress::get_course_progress_percentage($course, $userid);
+            // A deleted node course has no progress (#601).
+            $courseprogrressarray[$coursenodeid] = $course
+                ? (int) progress::get_course_progress_percentage($course, $userid)
+                : 0;
         }
         arsort($courseprogrressarray);
         $sortedcourseprogress = array_values($courseprogrressarray);
@@ -1023,7 +1083,7 @@ class learning_paths {
         global $DB;
         $record = new stdClass();
         $record->id = $params['lpuserpathid'];
-        $record->last_seen_by_owner = time();
+        $record->last_seen_by_owner = \core\di::get(\core\clock::class)->time();
         $DB->update_record('local_adele_path_user', $record);
 
         return ['last_seen' => $record->last_seen_by_owner];
@@ -1102,6 +1162,156 @@ class learning_paths {
         }
 
         return $iseditor;
+    }
+
+    /**
+     * Whether a learning path is embedded in a course: whether a mod_adele
+     * activity of that course shows it.
+     *
+     * This is what ties a path to a course. The web services that hand out
+     * learner data take the context from the client; rights that come from a
+     * course (teaching it, being enrolled in it) may only count where the
+     * path is actually shown - otherwise any course somebody belongs to would
+     * open the learner data of every path.
+     *
+     * @param int $learningpathid The learning path.
+     * @param int $courseid The course.
+     * @return bool
+     */
+    public static function is_embedded_in_course(int $learningpathid, int $courseid): bool {
+        global $DB;
+        if ($learningpathid <= 0 || $courseid <= 0) {
+            return false;
+        }
+        // The embedding lives in mod_adele; without it nothing is embedded.
+        if (!$DB->get_manager()->table_exists('adele')) {
+            return false;
+        }
+        return $DB->record_exists('adele', ['course' => $courseid, 'learningpathid' => $learningpathid]);
+    }
+
+    /**
+     * Whether the current user may SEE the learners of a learning path in a
+     * course: local/adele:viewparticipants - or local/adele:teacheredit,
+     * since who may change a learner's path may look at it.
+     *
+     * Seeing and changing are two rights (mod_adele #39): a teacher without
+     * editing rights sees everything and changes nothing. Changing is
+     * local/adele:teacheredit alone.
+     *
+     * @param \context $context A course or module context.
+     * @return bool
+     */
+    public static function can_view_participants(\context $context): bool {
+        return has_capability('local/adele:viewparticipants', $context)
+            || has_capability('local/adele:teacheredit', $context);
+    }
+
+    /**
+     * Whether the current user may read and change the data of learners
+     * WITHOUT being a teacher of a course that embeds the path: site
+     * administrators, and nobody else.
+     *
+     * Building a path and using it in a course are two different things
+     * (#586, addendum of 2026-10-07): whoever creates or edits a path - its
+     * owner, the people added to it, an ADELE assistant, an ADELE manager
+     * (local/adele:canmanage) - gets no view of the learners by that. The
+     * learners of a course are for the teachers of that course
+     * (can_view_participants(), local/adele:teacheredit).
+     *
+     * @return bool
+     */
+    public static function has_learner_data_authority(): bool {
+        return is_siteadmin();
+    }
+
+    /**
+     * Who is on the roster of a course: everybody with an ACTIVE enrolment
+     * there, by whatever method - and the learners ADELE keeps enrolled
+     * "without access" there.
+     *
+     * A suspension is one flag with several meanings. ADELE's host mode
+     * "hidden" keeps its learners suspended on purpose: "enrolled, without
+     * access" - they belong on their teacher's list (#588). Every other
+     * suspension takes the person out: a person or another system suspended
+     * them (they keep their path, a suspension in the host course is without
+     * consequence for it, but they are not shown among the course's learners -
+     * #588, addendum of 2026-10-07), or enrol_adele suspended a learner who
+     * left (no longer carried; the record stays for the grace period and goes
+     * then). An ADELE enrolment counts at all only as Moodle counts an
+     * enrolment: the instance enabled, the time window open (re-audit
+     * 2026-11-26, #13 AK1.5: until then the suspended, ended, not yet started
+     * and disabled ADELE enrolments all counted).
+     *
+     * Hence the second part: a SUSPENDED ADELE enrolment of an ENABLED
+     * instance inside its time window, for a path that has an embedding in
+     * host mode "hidden" in this course. Teacher-view enrolments (kind 3,
+     * local_adele #600) are never learners' enrolments. Known limit: in a
+     * course with a "hidden" embedding, a learner who left keeps showing
+     * until enrol_adele removes the suspended record after the grace period -
+     * the record cannot tell the two suspensions apart.
+     *
+     * @param int $courseid The course.
+     * @return array [sql selecting the column "id", params]
+     */
+    public static function roster_members_sql(int $courseid): array {
+        global $DB;
+        [$activesql, $params] = get_enrolled_sql(\context_course::instance($courseid), '', 0, true);
+        $sql = "SELECT active.id
+                  FROM ({$activesql}) active";
+        // The "hidden" host mode lives in mod_adele; without it nothing is kept
+        // "without access".
+        if ($DB->get_manager()->table_exists('adele')) {
+            $sql .= "
+                 UNION
+                SELECT rosterue.userid
+                  FROM {user_enrolments} rosterue
+                  JOIN {enrol} rostere ON rostere.id = rosterue.enrolid
+                  JOIN {user} rosteru ON rosteru.id = rosterue.userid AND rosteru.deleted = 0
+                 WHERE rostere.courseid = :rostercourseid AND rostere.enrol = 'adele'
+                       AND COALESCE(rostere.customint2, 0) <> :rosterteacherkind
+                       AND rostere.status = :rosterenabled
+                       AND rosterue.status = :rostersuspended
+                       AND rosterue.timestart < :rosternow1
+                       AND (rosterue.timeend = 0 OR rosterue.timeend > :rosternow2)
+                       AND EXISTS (SELECT 1
+                                     FROM {adele} rostera
+                                    WHERE rostera.course = rostere.courseid
+                                          AND rostera.learningpathid = rostere.customint1
+                                          AND rostera.hostenrolmentmode = :rosterhidden)";
+            // Through the clock (#582); core's get_enrolled_sql() reads time()
+            // for the active ones, which is the same outside tests.
+            $now = \core\di::get(\core\clock::class)->time();
+            $params += [
+                'rostercourseid' => $courseid,
+                // Teachers enrolled through the teacher view (enrol_adele kind 3,
+                // local_adele #600) are no learners of the course.
+                'rosterteacherkind' => enrol_state::TEACHER_GRANT_KIND,
+                'rosterenabled' => ENROL_INSTANCE_ENABLED,
+                'rostersuspended' => ENROL_USER_SUSPENDED,
+                'rosternow1' => $now,
+                'rosternow2' => $now,
+                'rosterhidden' => 'hidden',
+            ];
+        }
+        return [$sql, $params];
+    }
+
+    /**
+     * Whether a person is on the roster of a course - see roster_members_sql().
+     *
+     * @param int $courseid The course.
+     * @param int $userid The person.
+     * @return bool
+     */
+    public static function is_roster_member(int $courseid, int $userid): bool {
+        global $DB;
+        if ($userid <= 0) {
+            return false;
+        }
+        [$sql, $params] = self::roster_members_sql($courseid);
+        $params['rosteruserid'] = $userid;
+        return $DB->record_exists_sql("SELECT 1 FROM ({$sql}) roster WHERE roster.id = :rosteruserid", $params);
     }
 
     /**

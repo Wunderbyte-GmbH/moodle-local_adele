@@ -28,12 +28,12 @@
       <div v-if="data.courses_id && data.courses_id.length > 0">
         <label
           class="form-label"
-          :for="`restriction-${restriction.node_id}-min`"
+          :for="appDomId(store, `restriction-${restriction.node_id}-min`)"
         >
           {{ store.state.strings.restriction_select_number }}
         </label>
         <select
-          :id="`restriction-${restriction.node_id}-min`"
+          :id="appDomId(store, `restriction-${restriction.node_id}-min`)"
           v-model="data.min_courses"
           :name="`restriction-${restriction.node_id}-min`"
           class="form-select"
@@ -66,6 +66,7 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import { useStore } from 'vuex';
+import { appDomId } from '../../../composables/domIds';
 
 const props = defineProps({
   modelValue: {
@@ -75,7 +76,14 @@ const props = defineProps({
   restriction: {
     type: Object,
     required: true,
-  }
+  },
+  // The path as the editor holds it right now. The store keeps the path as
+  // it was last loaded: a predecessor added since (and not saved yet) is
+  // missing there, and "n of m" would offer too few numbers.
+  learningpath: {
+    type: Object,
+    default: null,
+  },
 });
 const data = ref({
   min_courses: 1,
@@ -96,7 +104,8 @@ onMounted(() => {
     data.value.min_courses = props.restriction.value.min_courses
   }
   let parentCoursesId = null;
-  store.state.learningpath.json.tree.nodes.forEach((node) => {
+  const path = props.learningpath?.json?.tree?.nodes ? props.learningpath : store.state.learningpath
+  path.json.tree.nodes.forEach((node) => {
     if (node.id == store.state.node.node_id) {
       if (node.parentCourse == undefined ||
         node.parentCourse.includes('starting_node')) {

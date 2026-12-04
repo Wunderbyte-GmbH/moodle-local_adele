@@ -27,6 +27,7 @@ import { createStore } from 'vuex';
 import moodleAjax from 'core/ajax';
 import moodleStorage from 'core/localstorage';
 import Notification from 'core/notification';
+import { withUniqueEdges } from './composables/flowHelper/normalizeEdges';
 
 // Criteria that need a manual selection: label => the data.value field that must be set.
 // An empty selection leaks its placeholder / is unsatisfiable, so it must not be saved
@@ -139,12 +140,83 @@ function readFeedbackSettings(json) {
     };
 }
 
+/**
+ * Compare the node states of two user path relations (#575 B4).
+ *
+ * Returns the nodes that became accessible or completed since the previous
+ * fetch. Only the gains are reported: a recompute that changes nothing must
+ * stay silent, and a node that went backwards is not news a learner needs
+ * read out mid-task.
+ *
+ * @param {object} previous The relation held before the fetch, or null.
+ * @param {object} current The relation just fetched.
+ * @returns {{accessible: string[], completed: string[]}} Course names by gain.
+ */
+export function newlyReachedNodes(previous, current) {
+    const statuses = (relation) => {
+        const map = {};
+        const nodes = relation && relation.json && relation.json.tree
+            ? relation.json.tree.nodes || [] : [];
+        nodes.forEach((node) => {
+            const data = node.data || {};
+            map[node.id] = {
+                status: data.completion && data.completion.feedback
+                    ? data.completion.feedback.status : null,
+                name: data.fullname || '',
+            };
+        });
+        return map;
+    };
+    const before = statuses(previous);
+    const after = statuses(current);
+    const gained = { accessible: [], completed: [] };
+    Object.keys(after).forEach((id) => {
+        // A node seen for the first time is not a change: on the first load
+        // every node would be "new", and the learner would be read the whole
+        // graph before they had done anything.
+        if (!(id in before)) {
+            return;
+        }
+        const was = before[id].status;
+        const is = after[id].status;
+        if (was === is) {
+            return;
+        }
+        if (is === 'accessible' || is === 'completed') {
+            gained[is].push(after[id].name);
+        }
+    });
+    return gained;
+}
+
 // Defining store for application
 export function createAppStore() {
     return createStore({
         state() {
             return {
                 view: 'defaultView',
+                // The prefix of this application's DOM ids (#18), set in main.js.
+                domPrefix: '',
+                // The group shown in an ADELE activity (#12): -1 the activity's
+                // default, 0 all participants; the server decides what is allowed.
+                groupid: -1,
+                // Counts the groups chosen (setGroupId). Answers requested
+                // before the latest choice are dropped; the overview
+                // resolving the default group (-1) is no choice.
+                groupchoice: 0,
+                // Group mode, groups, rankings and averages (#12), as the server gives them.
+                groupoverview: null,
+                // Markers and counters per node (#14, #15) while the teachers'
+                // overview is open: nodeid => node of the snapshot.
+                livesnapshot: null,
+                livenodes: {},
+                // Where a teacher left the overview for a learner (#15 AK3.5):
+                // viewport, scroll position and the control to focus again.
+                returnpoint: null,
+                // Refresh and auto-focus of an open path (mod_adele #26, #27).
+                pathviewsettings: null,
+                // False in a read-only teacher's view (mod_adele #39).
+                canedit: true,
                 user: null,
                 userlist: null,
                 learningPathID: 0,
@@ -172,7 +244,6 @@ export function createAppStore() {
                 // Learning-path-wide toggles: whether the feedback bubble and the info-symbol are
                 // shown to students. Default true (existing paths carry no settings) (#474).
                 feedbacksettings: { show_feedback: true, show_info: true },
-                feedback: null,
                 modules: null,
                 version: 0,
                 lpimages: 0,
@@ -181,6 +252,15 @@ export function createAppStore() {
                 undoNodes: [],
                 undoEdges: [],
                 wwwroot: '',
+                // Text of the accessibility live region (#575 B4). Written by
+                // announce(), read by A11yLiveRegion.vue, never rendered visibly.
+                announcement: '',
+                // Teacher view of mod_adele: the tile whose courses are shown
+                // (issue "Kurszugriff in der Lehrendenansicht"), and the
+                // server's answer for the courses of this embedding - null
+                // while not asked, { loading } while asking.
+                activeNodeId: null,
+                nodeCourseAccess: null,
             };
         },
         getters: {
@@ -194,6 +274,12 @@ export function createAppStore() {
             },
             setFocusUser(state, id) {
                 state.focususer = id;
+            },
+            setActiveNode(state, nodeid) {
+                state.activeNodeId = nodeid || null;
+            },
+            setNodeCourseAccess(state, access) {
+                state.nodeCourseAccess = access;
             },
             setUserlistCollapsed(state, collapsed) {
                 state.userlistcollapsed = collapsed;
@@ -286,8 +372,47 @@ export function createAppStore() {
             setLpUserPathRelations(state, data){
                 state.lpuserpathrelations = data;
             },
+            setReturnPoint(state, point) {
+                state.returnpoint = point;
+            },
+            setGroupId(state, groupid) {
+                state.groupid = Number(groupid);
+                state.groupchoice++;
+            },
+            setGroupOverview(state, overview) {
+                state.groupoverview = overview;
+                if (overview && state.groupid < 0) {
+                    state.groupid = overview.groupid;
+                }
+            },
+            setLiveSnapshot(state, snapshot) {
+                state.livesnapshot = snapshot;
+                const nodes = {};
+                (snapshot ? snapshot.nodes : []).forEach((node) => {
+                    nodes[node.nodeid] = node;
+                });
+                state.livenodes = nodes;
+            },
             setLpUserPathRelation(state, data){
                 state.lpuserpathrelation = data;
+            },
+            /**
+             * Put one short sentence into the live region.
+             *
+             * A screen reader announces a live region when its text CHANGES.
+             * Writing the same sentence twice would therefore stay silent -
+             * and blanking it first does not help, because Vue batches both
+             * writes into one render and the empty string never reaches the
+             * DOM. So a repeated message alternates a trailing no-break
+             * space: a different string, an identical announcement.
+             */
+            announce(state, message) {
+                if (!message) {
+                    state.announcement = '';
+                    return;
+                }
+                const repeat = state.announcement.replace(/\u00a0$/, '') === message;
+                state.announcement = repeat ? message + '\u00a0' : message;
             },
             setLpImages(state, data){
               state.lpimages = data;
@@ -382,13 +507,59 @@ export function createAppStore() {
                 return learningpath
             },
             async fetchUserPathRelations(context) {
+                const choice = context.state.groupchoice;
                 const lpUserPathRelations = await ajax('local_adele_get_user_path_relations',
                 {
                   userid: context.state.user,
                   learningpathid: context.state.learningPathID,
                   contextid: context.state.contextid,
+                  groupid: context.state.groupid,
                 });
+                // The answer requested before another group was chosen is
+                // dropped: group changes in a row send several requests whose
+                // answers can arrive in any order (found 2026-11-26, E2E G5).
+                // The overview resolving the default group (-1) is no choice -
+                // comparing the group itself dropped the first list of every
+                // page (local stand 2026-11-26, 18 E2E red).
+                if (context.state.groupchoice !== choice) {
+                  return;
+                }
                 context.commit('setLpUserPathRelations', lpUserPathRelations);
+            },
+            // Groups, non-learners, live data (#12 - #15): read only, the
+            // server decides what the person may see.
+            async fetchGroupOverview(context) {
+                const choice = context.state.groupchoice;
+                const overview = await ajax('local_adele_get_group_overview', {
+                    contextid: context.state.contextid,
+                    groupid: context.state.groupid,
+                }, true);
+                // As above: only an answer requested since the last choice.
+                if (context.state.groupchoice === choice) {
+                    context.commit('setGroupOverview', overview);
+                }
+                return overview;
+            },
+            async fetchNonLearners(context) {
+                return ajax('local_adele_get_non_learners', {
+                    contextid: context.state.contextid,
+                    groupid: context.state.groupid,
+                }, true);
+            },
+            async fetchLiveSnapshot(context) {
+                return ajax('local_adele_get_live_snapshot', {
+                    contextid: context.state.contextid,
+                    groupid: context.state.groupid,
+                }, true);
+            },
+            async fetchNodePeople(context, { nodeid, kind, page }) {
+                return ajax('local_adele_get_node_people', {
+                    contextid: context.state.contextid,
+                    groupid: context.state.groupid,
+                    nodeid,
+                    kind,
+                    page,
+                }, true);
             },
             async fetchUserPathRelation(context, route) {
                 const lpUserPathRelation = await ajax('local_adele_get_user_path_relation',
@@ -397,11 +568,26 @@ export function createAppStore() {
                       userpathid: route.userId,
                       contextid: context.state.contextid,
                     });
+                const previousrelation = context.state.lpuserpathrelation;
                 context.commit('setLpUserPathRelation', lpUserPathRelation);
                 context.commit('setLastSeen', lpUserPathRelation.last_seen_by_owner);
                 if (lpUserPathRelation.json != '') {
                   lpUserPathRelation.json = await JSON.parse(lpUserPathRelation.json);
                   context.commit('setFeedbackSettings', lpUserPathRelation.json);
+                  // What changed for the learner, in one sentence (#575 B4).
+                  const gained = newlyReachedNodes(previousrelation, lpUserPathRelation);
+                  const sentences = [];
+                  if (gained.accessible.length) {
+                    sentences.push(context.state.strings.a11y_now_accessible + ' ' +
+                      gained.accessible.join(', '));
+                  }
+                  if (gained.completed.length) {
+                    sentences.push(context.state.strings.a11y_now_completed + ' ' +
+                      gained.completed.join(', '));
+                  }
+                  if (sentences.length) {
+                    context.commit('announce', sentences.join('. '));
+                  }
                 }
                 return lpUserPathRelation
             },
@@ -484,7 +670,7 @@ export function createAppStore() {
                       name: payload.name,
                       description: payload.description,
                       image: payload.image,
-                      json: JSON.stringify(payload.json),
+                      json: JSON.stringify(withUniqueEdges(payload.json)),
                       contextid: context.state.contextid,
                     }, true);
                 } catch (error) {
@@ -492,8 +678,12 @@ export function createAppStore() {
                     // bypassed frontend, or a duplicate name #492), show its message in
                     // the same clean modal - never the raw exception dialog with a stack.
                     Notification.alert(context.state.strings.error_save_title, error.message);
+                    // The modal takes the focus, but its text is not a status
+                    // message; announce the reason as well (#575 B4).
+                    context.commit('announce', error.message);
                     throw error;
                 }
+                context.commit('announce', context.state.strings.title_save);
                 context.dispatch('fetchLearningpaths');
                 return result.learningpath.id;
             },
@@ -607,19 +797,67 @@ export function createAppStore() {
               });
               return result;
             },
+            // Both return the request (#599): the caller changes its list
+            // only once the server agreed. A refusal is reported by ajax()
+            // and reaches the caller as a rejection.
             createLpEditUsers(context, params) {
-              ajax('local_adele_create_lp_edit_users', {
+              return ajax('local_adele_create_lp_edit_users', {
                 contextid: context.state.contextid,
                 lpid: params.lpid,
                 userid: params.userid,
               });
             },
             removeLpEditUsers(context, params) {
-              ajax('local_adele_remove_lp_edit_users', {
+              return ajax('local_adele_remove_lp_edit_users', {
                 contextid: context.state.contextid,
                 lpid: params.lpid,
                 userid: params.userid,
               });
+            },
+            // The node courses of this embedding and whether the teacher can
+            // open each - asked anew on every activation of a tile, so a
+            // withdrawn access is not shown from an old answer. Decided on the
+            // server (mod_adele); a refusal leaves no course listed as open.
+            async fetchNodeCourseAccess(context) {
+                context.commit('setNodeCourseAccess', { loading: true, courses: [] });
+                try {
+                    const answer = await ajax('mod_adele_get_node_course_access', {
+                        contextid: context.state.contextid,
+                    }, true);
+                    context.commit('setNodeCourseAccess', {
+                        loading: false,
+                        mode: answer.mode,
+                        source: answer.source,
+                        courses: answer.courses,
+                    });
+                } catch (e) {
+                    context.commit('setNodeCourseAccess', { loading: false, error: true, courses: [] });
+                }
+            },
+            // "Request access" (local_adele #600, TP2): the dialog's data for one
+            // course, and the request itself - sent only when the teacher says
+            // so, refused or accepted by the server; the caller shows what came
+            // back, nothing optimistic.
+            async fetchAccessRequest(context, courseid) {
+                return await ajax('mod_adele_get_access_request', {
+                    contextid: context.state.contextid,
+                    courseid: Number(courseid),
+                }, true);
+            },
+            // Enrol oneself into a node course (TP4) - the role is the server's.
+            async enrolInNodeCourse(context, courseid) {
+                return await ajax('mod_adele_enrol_in_node_course', {
+                    contextid: context.state.contextid,
+                    courseid: Number(courseid),
+                }, true);
+            },
+            async sendAccessRequest(context, params) {
+                return await ajax('mod_adele_send_access_request', {
+                    contextid: context.state.contextid,
+                    courseid: Number(params.courseid),
+                    recipientid: Number(params.recipientid),
+                    message: String(params.message),
+                }, true);
             },
             // Transfer the ownership of a learning path (Adele Manager only, #488).
             async setLpOwner(context, params) {

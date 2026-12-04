@@ -224,9 +224,28 @@ class catquiz implements course_completion {
                             $bestresult['scaleid'] = $scales['parent']['id'];
                             $bestresult['attemptid'] = $record->attemptid;
                         }
-                        // Ist Prozentwert.
-                        $rightanswerspercentage =
-                          Local_catquizCatquiz::get_percentage_of_right_answers_by_scale($scaleids, $record);
+                        // Share of right answers per scale - only for scales that set
+                        // a percentage threshold ($scaleids). Without such a scale
+                        // there is nothing to compute, and local_catquiz would still
+                        // load the attempt's progress first: for an attempt without a
+                        // complete progress record (imported, or the settings gone)
+                        // that throws, and the whole re-evaluation of the path fails.
+                        $rightanswerspercentage = [];
+                        if (!empty($scaleids)) {
+                            try {
+                                $rightanswerspercentage = $this->percentage_of_right_answers($scaleids, $record);
+                            } catch (\Throwable $e) {
+                                // One attempt local_catquiz cannot read (no progress
+                                // record - a reader cannot create one) must not abort
+                                // the re-evaluation of the whole path. That attempt
+                                // simply meets no percentage threshold.
+                                debugging(
+                                    'local_adele: share of right answers unavailable for catquiz attempt ' .
+                                    $record->attemptid . ': ' . $e->getMessage(),
+                                    DEBUG_DEVELOPER
+                                );
+                            }
+                        }
                         $this->percentageattempts[$record->attemptid] = $rightanswerspercentage;
                         $invalidattempt = false;
                         $parentscalerecord = 0;
@@ -324,10 +343,14 @@ class catquiz implements course_completion {
                     ) {
                         $catquizzes['completed'][$completionnode['id']] = $allpassedrecords;
                     } else if (
-                        isset($partialpassedrecords['scale']) &&
-                        isset($partialpassedrecords['percentage']) &&
-                        count($partialpassedrecords['scale']) == $scaleattemptset['scales'] &&
-                        count($partialpassedrecords['percentage']) == $scaleattemptset['attempts']
+                        // Every configured threshold met - and at least one configured.
+                        // A kind with no threshold counts as an empty set: before, a
+                        // scale-only condition (no percentage threshold) required a
+                        // percentage result that is never produced, so in this mode
+                        // it could never be met.
+                        ($scaleattemptset['scales'] + $scaleattemptset['attempts']) > 0 &&
+                        count($partialpassedrecords['scale'] ?? []) == $scaleattemptset['scales'] &&
+                        count($partialpassedrecords['percentage'] ?? []) == $scaleattemptset['attempts']
                     ) {
                         $catquizzes['completed'][$completionnode['id']] = $partialpassedrecords;
                         $filteredpercentageofrightanswers = array_intersect_key(
@@ -436,11 +459,17 @@ class catquiz implements course_completion {
             ];
         }
 
+        // Best attempt per scale. Initialised: when no attempt qualifies (e.g.
+        // every ability below the threshold) the loop below must still find
+        // an array. And compared against the stored SCALE VALUE - comparing a
+        // number with the stored array is always false in PHP, so a better
+        // later attempt was never taken over.
+        $bestattemptpescale = [];
         foreach ($subscaleids as $subscaleid) {
             foreach ($percentageofrightanswersbyscalekeyid as $attempt => $scalevalues) {
                 if (
                     (!isset($bestattemptpescale[$subscaleid]) ||
-                    $scalevalues[$subscaleid] > $bestattemptpescale[$subscaleid]) &&
+                    $scalevalues[$subscaleid] > $bestattemptpescale[$subscaleid]['scale']) &&
                     isset($this->percentageattempts[$attempt]) &&
                     isset($this->percentageattempts[$attempt][$subscaleid]) &&
                     isset($this->percentageattempts[$attempt][$subscaleid]['percentage'])
@@ -541,9 +570,12 @@ class catquiz implements course_completion {
                     return true;
                 }
             } else {
+                // The boundary itself passes, as two lines above ("ability >=
+                // threshold"); this check was strict, so in mode
+                // all_quiz_global an ability exactly at the threshold failed.
                 if (
                     $validationtype != 'all_quiz_global' ||
-                    $parentscaleglobal < $parentscalerecord
+                    $parentscaleglobal <= $parentscalerecord
                 ) {
                     $partialpassedrecords['scale'][$scale['id']][] = $record->attemptid;
                     if (!in_array($record->attemptid, $partialpassedattemptids)) {
@@ -556,6 +588,20 @@ class catquiz implements course_completion {
             }
         }
         return false;
+    }
+
+    /**
+     * Share of right answers of one attempt per scale, from local_catquiz.
+     *
+     * Its own method so tests can supply the share: local_catquiz computes it
+     * from the attempt's progress record, which a test attempt does not have.
+     *
+     * @param array $scaleids Scales with a percentage threshold.
+     * @param object $record The attempt.
+     * @return array Per scale id: ['percentage' => float, ...].
+     */
+    protected function percentage_of_right_answers(array $scaleids, $record): array {
+        return (array) Local_catquizCatquiz::get_percentage_of_right_answers_by_scale($scaleids, $record);
     }
 
     /**
