@@ -71,9 +71,16 @@ class local_adele_generator extends testing_module_generator {
             $i = 0;
             foreach ($nodedata['tree']['nodes'] as &$node) {
                 if (isset($node['data']['course_node_id'])) {
+                    $fixtureid = $node['data']['course_node_id'][0] ?? null;
                     $node['data']['course_node_id'] = [
                         $courses[$i],
                     ];
+                    // A course text of the fixture belongs to the course that replaces its id.
+                    if ($fixtureid !== null && isset($node['data']['course_node_id_description'][$fixtureid])) {
+                        $node['data']['course_node_id_description'] = [
+                            $courses[$i] => $node['data']['course_node_id_description'][$fixtureid],
+                        ];
+                    }
                     $i++;
                 }
             }
